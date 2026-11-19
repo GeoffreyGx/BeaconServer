@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>Beacon Admin</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <!-- Login -->
+  <main id="login-view" class="login" hidden>
+    <form id="login-form" class="card login-card">
+      <h1>Beacon admin</h1>
+      <label for="password">Password</label>
+      <input id="password" type="password" autocomplete="current-password" required autofocus>
+      <button type="submit" class="primary">Sign in</button>
+      <p id="login-error" class="error" role="alert"></p>
+    </form>
+  </main>
+
+  <!-- App -->
+  <div id="app-view" hidden>
+    <header class="topbar">
+      <strong class="brand">Beacon admin</strong>
+      <nav class="tabs" role="tablist">
+        <button role="tab" data-tab="overview" aria-selected="true">Overview</button>
+        <button role="tab" data-tab="content" aria-selected="false">Content</button>
+      </nav>
+      <button id="logout" class="ghost">Sign out</button>
+    </header>
+
+    <!-- Overview -->
+    <main id="tab-overview" class="page">
+      <div class="toolbar">
+        <h2>Usage</h2>
+        <div class="segmented" id="range" role="radiogroup" aria-label="Time range">
+          <button data-days="7">7 days</button>
+          <button data-days="30" class="on">30 days</button>
+          <button data-days="90">90 days</button>
+          <button data-days="365">1 year</button>
+        </div>
+      </div>
+
+      <section class="tiles" id="tiles"></section>
+
+      <section class="card">
+        <div class="card-head">
+          <h3>Daily active users</h3>
+          <button class="ghost small" id="toggle-table">Show table</button>
+        </div>
+        <div class="chart" id="dau-chart"></div>
+        <div id="dau-table" class="table-wrap" hidden></div>
+      </section>
+
+      <div class="grid2">
+        <section class="card">
+          <div class="card-head"><h3>App versions</h3><span class="muted" id="versions-note"></span></div>
+          <div id="versions-chart"></div>
+        </section>
+        <section class="card">
+          <div class="card-head"><h3>Platforms</h3><span class="muted" id="platforms-note"></span></div>
+          <div id="platforms-chart"></div>
+        </section>
+      </div>
+    </main>
+
+    <!-- Content -->
+    <main id="tab-content" class="page" hidden>
+      <div class="toolbar">
+        <h2>Content</h2>
+        <div class="actions">
+          <a class="ghost button" href="/v1/content/manifest.json" target="_blank" rel="noopener">View manifest</a>
+          <button id="new-file" class="ghost">New file</button>
+          <label class="ghost button">Upload<input id="upload" type="file" hidden></label>
+        </div>
+      </div>
+      <div class="content-layout">
+        <aside class="card file-list">
+          <ul id="files"></ul>
+        </aside>
+        <section class="card editor">
+          <div class="card-head">
+            <h3 id="editor-title">Select a file</h3>
+            <div class="actions">
+              <button id="format" class="ghost small" hidden>Format JSON</button>
+              <button id="delete" class="ghost small danger" hidden>Delete</button>
+              <button id="save" class="primary small" hidden>Save</button>
+            </div>
+          </div>
+          <p id="editor-hint" class="muted"></p>
+          <textarea id="editor" spellcheck="false" hidden></textarea>
+          <img id="preview" alt="" hidden>
+          <p id="editor-status" class="status" role="status"></p>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <div id="tooltip" class="tooltip" hidden></div>
+  <script src="app.js" type="module"></script>
+</body>
+</html>

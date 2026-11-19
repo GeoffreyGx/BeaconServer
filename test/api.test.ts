@@ -1,0 +1,92 @@
+import { beforeAll, describe, expect, test } from 'bun:test';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+process.env.ADMIN_PASSWORD = 'test-password';
+process.env.DATA_DIR = mkdtempSync(join(tmpdir(), 'beacon-test-'));
+
+const { config } = await import('../src/config');
+const { openDatabase, migrate } = await import('../src/db');
+const { modules } = await import('../src/modules');
+const { createApp } = await import('../src/app');
+
+const db = openDatabase(config.dataDir);
+migrate(db, modules);
+const ctx = { db, config };
+for (const m of modules) m.start?.(ctx);
+const app = createApp(modules, ctx);
+
+let cookie = '';
+const admin = (path: string, init: RequestInit = {}) =>
+  app.request(`/admin/api${path}`, { ...init, headers: { cookie, 'x-beacon-admin': '1', ...(init.headers ?? {}) } });
+
+beforeAll(async () => {
+  const res = await app.request('/admin/api/login', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ password: 'test-password' }),
+  });
+  expect(res.status).toBe(200);
+  cookie = res.headers.get('set-cookie')!.split(';')[0]!;
+});
+
+describe('auth', () => {
+  test('rejects a wrong password and anonymous admin calls', async () => {
+    const bad = await app.request('/admin/api/login', { method: 'POST', body: JSON.stringify({ password: 'nope' }) });
+    expect(bad.status).toBe(401);
+    expect((await app.request('/admin/api/analytics/summary')).status).toBe(401);
+  });
+  test('requires the CSRF header on writes', async () => {
+    const res = await app.request('/admin/api/content/meta', { method: 'PUT', headers: { cookie }, body: '{}' });
+    expect(res.status).toBe(403);
+  });
+});
+
+describe('content', () => {
+  test('write, list in manifest, serve with ETag', async () => {
+    expect((await admin('/content/files/bad.json', { method: 'PUT', body: '{nope' })).status).toBe(400);
+    expect((await admin('/content/files/news.json', { method: 'PUT', body: '{"a":1}' })).status).toBe(200);
+
+    const manifest: any = await (await app.request('/v1/content/manifest.json')).json();
+    const entry = manifest.files['news.json'];
+    expect(entry.size).toBe(7);
+    expect(manifest.meta.minAppVersion).toBe('1.0.0');
+
+    const file = await app.request(entry.url);
+    expect(await file.text()).toBe('{"a":1}');
+    expect(file.headers.get('cache-control')).toContain('immutable');
+    const again = await app.request('/v1/content/files/news.json', { headers: { 'if-none-match': file.headers.get('etag')! } });
+    expect(again.status).toBe(304);
+  });
+  test('rejects path traversal', async () => {
+    expect((await admin('/content/files/..%2Fsession-secret')).status).toBe(400);
+  });
+});
+
+describe('analytics', () => {
+  const ping = (id: string, version: string, platform = 'ios') =>
+    app.request('/v1/analytics/ping', { method: 'POST', body: JSON.stringify({ id, version, platform, os: '19.1' }) });
+
+  test('counts unique installs and version shares', async () => {
+    const a = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const b = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    expect((await ping(a, '1.0.0')).status).toBe(204);
+    await ping(a, '1.1.0'); // same install, updated: counted once, on its latest version
+    await ping(b, '1.0.0', 'android');
+    expect((await ping('short', '1.0.0')).status).toBe(400);
+
+    const s: any = await (await admin('/analytics/summary?days=7')).json();
+    expect(s.totalUsers).toBe(2);
+    expect(s.active.day).toBe(2);
+    expect(s.versions).toEqual([
+      { key: '1.1.0', count: 1, pct: 50 },
+      { key: '1.0.0', count: 1, pct: 50 },
+    ]);
+    expect(s.daily).toHaveLength(7);
+    expect(s.daily.at(-1).new).toBe(2);
+
+    expect((await app.request(`/v1/analytics/installs/${b}`, { method: 'DELETE' })).status).toBe(204);
+    expect(((await (await admin('/analytics/summary')).json()) as any).totalUsers).toBe(1);
+  });
+});
