@@ -108,6 +108,18 @@ docker build -t beacon-server .
 docker run -d -p 3000:3000 -v beacon-data:/data -e ADMIN_PASSWORD=… -e TRUST_PROXY=1 beacon-server
 ```
 
+Or with Docker Compose (reads `.env`; `DATA_DIR` and `PORT` are fixed inside the container):
+
+```bash
+cp compose.example.yaml compose.yaml   # adjust if needed (compose.yaml is gitignored)
+cp .env.example .env                   # ADMIN_PASSWORD, PUBLIC_URL, TRUST_PROXY=1
+docker compose up -d --build
+docker compose logs -f beacon
+```
+
+The example binds to `127.0.0.1:3000` (`BEACON_PORT` changes the host port) and uses the same
+`beacon-data` volume as `docker run`. The image has a healthcheck on `/health`.
+
 Put it behind HTTPS (Caddy, nginx, a PaaS…). Back up the `/data` volume. Run from the repo root
 (the dashboard is served from `./admin`). Then set `EXPO_PUBLIC_BEACON_API_URL` in the app's
 `.env.local` / EAS environment to the public URL.

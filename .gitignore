@@ -6,3 +6,5 @@ node_modules
 .DS_Store
 *.log
 /demo-data
+/compose.yaml
+/compose.override.yaml
