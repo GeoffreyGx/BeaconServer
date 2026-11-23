@@ -54,7 +54,8 @@ free-form JSON edited from the dashboard (min app version, announcements, featur
 ## Analytics & privacy
 
 The app sends at most one ping a day: a random install ID created on the device, the app
-version/build, the platform and the OS version. The backend stores no IP address (the IP is only
+version/build, the platform (`ios`, `android`, `watchos`, `wearos` or `web`; anything else is stored
+as `other`) and the OS version. A watch app counts as its own install: give it its own ID. The backend stores no IP address (the IP is only
 held in memory for rate limiting), no account and no content. Per-day activity rows are pruned
 after `RETENTION_DAYS` (default 400); the installs table is kept for the total user count.
 

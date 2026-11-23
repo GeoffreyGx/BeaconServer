@@ -6,6 +6,7 @@
 //
 // Public:
 //   POST   /v1/analytics/ping           { id, version, build?, platform, os? } → 204
+//          platform: ios | android | watchos | wearos | web (anything else is stored as "other")
 //   DELETE /v1/analytics/installs/:id   → 204 (forget an install)
 // Admin:
 //   GET    /admin/api/analytics/summary?days=30
@@ -16,7 +17,7 @@ import { addDays, compareVersions, dayInZone } from './util';
 
 const ID_RE = /^[A-Za-z0-9-]{16,64}$/;
 const VERSION_RE = /^[0-9A-Za-z.+-]{1,32}$/;
-const PLATFORMS = new Set(['ios', 'android', 'web', 'other']);
+const PLATFORMS = new Set(['ios', 'android', 'watchos', 'wearos', 'web', 'other']);
 
 type Ping = { id: string; version: string; build: string | null; platform: string; os: string | null };
 

@@ -133,7 +133,7 @@ function renderOverview() {
   $('#versions-note').textContent = `${fmt.format(activeInRange)} users active in the ${rangeLabel}`;
   $('#platforms-note').textContent = $('#versions-note').textContent;
   barList($('#versions-chart'), s.versions, (k) => `v${k}`);
-  barList($('#platforms-chart'), s.platforms, (k) => ({ ios: 'iOS', android: 'Android', web: 'Web' })[k] ?? k);
+  barList($('#platforms-chart'), s.platforms, (k) => ({ ios: 'iOS', android: 'Android', watchos: 'watchOS', wearos: 'Wear OS', web: 'Web', other: 'Other' })[k] ?? k);
 }
 
 /** Horizontal bars: one per category, share of the total; label + percentage always visible. */

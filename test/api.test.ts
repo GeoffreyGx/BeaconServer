@@ -89,4 +89,14 @@ describe('analytics', () => {
     expect((await app.request(`/v1/analytics/installs/${b}`, { method: 'DELETE' })).status).toBe(204);
     expect(((await (await admin('/analytics/summary')).json()) as any).totalUsers).toBe(1);
   });
+
+  test('keeps watch platforms and buckets unknown ones as other', async () => {
+    await ping('cccccccc-cccc-4ccc-8ccc-cccccccccccc', '1.0.0', 'watchos');
+    await ping('dddddddd-dddd-4ddd-8ddd-dddddddddddd', '1.0.0', 'wearos');
+    await ping('eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee', '1.0.0', 'tizen');
+    const s: any = await (await admin('/analytics/summary?days=7')).json();
+    const keys = s.platforms.map((p: any) => p.key);
+    expect(keys).toEqual(expect.arrayContaining(['watchos', 'wearos', 'other']));
+    expect(keys).not.toContain('tizen');
+  });
 });
