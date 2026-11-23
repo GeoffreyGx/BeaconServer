@@ -110,3 +110,7 @@ docker run -d -p 3000:3000 -v beacon-data:/data -e ADMIN_PASSWORD=… -e TRUST_P
 Put it behind HTTPS (Caddy, nginx, a PaaS…). Back up the `/data` volume. Run from the repo root
 (the dashboard is served from `./admin`). Then set `EXPO_PUBLIC_BEACON_API_URL` in the app's
 `.env.local` / EAS environment to the public URL.
+
+## License
+
+[PolyForm Noncommercial 1.0.0](LICENSE.md): free to use, modify and share for noncommercial purposes.
