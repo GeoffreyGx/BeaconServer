@@ -10,7 +10,7 @@ for (const mod of modules) mod.start?.(ctx);
 
 const app = createApp(modules, ctx);
 const server = Bun.serve({ port: config.port, fetch: app.fetch });
-console.log(`Beacon backend on http://localhost:${server.port} (dashboard: /admin, data: ${config.dataDir})`);
+console.log(`Beacon server on http://localhost:${server.port} (dashboard: /admin, data: ${config.dataDir})`);
 
 for (const sig of ['SIGINT', 'SIGTERM'] as const) {
   process.on(sig, () => {

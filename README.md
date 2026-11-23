@@ -1,4 +1,4 @@
-# Beacon backend
+# Beacon server
 
 Backend for the [Beacon](../Beacon) app: static content with a manifest, anonymous usage
 analytics, and a password-protected admin dashboard. Bun + [Hono](https://hono.dev) + SQLite
@@ -103,8 +103,8 @@ URLs in the manifest).
 ## Deploying
 
 ```bash
-docker build -t beacon-backend .
-docker run -d -p 3000:3000 -v beacon-data:/data -e ADMIN_PASSWORD=… -e TRUST_PROXY=1 beacon-backend
+docker build -t beacon-server .
+docker run -d -p 3000:3000 -v beacon-data:/data -e ADMIN_PASSWORD=… -e TRUST_PROXY=1 beacon-server
 ```
 
 Put it behind HTTPS (Caddy, nginx, a PaaS…). Back up the `/data` volume. Run from the repo root
