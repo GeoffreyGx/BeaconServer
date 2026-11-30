@@ -85,8 +85,8 @@ button:focus-visible, .button:focus-visible, input:focus-visible, textarea:focus
   outline: 2px solid var(--primary);
   outline-offset: 1px;
 }
-button.primary { background: var(--primary); color: var(--primary-ink); border-color: transparent; }
-button.primary:hover { filter: brightness(1.08); }
+button.primary, .button.primary { background: var(--primary); color: var(--primary-ink); border-color: transparent; }
+button.primary:hover, .button.primary:hover { filter: brightness(1.08); }
 button.ghost, .button.ghost { background: transparent; }
 button.small, .button.small { padding: 4px 10px; font-size: 13px; }
 button.danger { color: var(--danger); }
@@ -210,3 +210,4 @@ textarea {
   textarea { min-height: 320px; }
 }
 .file-list .none { padding: 8px 10px; }
+.table-wrap td .button + button { margin-left: 4px; }

@@ -27,6 +27,9 @@ DATA_DIR=./demo-data ADMIN_PASSWORD=demo-password bun dev
 | GET | `/v1/content/files/:name` | a content file — ETag = sha256; `?v=<sha256>` (the manifest's `url`) is cacheable forever |
 | POST | `/v1/analytics/ping` | `{ id, version, build?, platform, os? }` → 204 (30 req/min/IP) |
 | DELETE | `/v1/analytics/installs/:id` | forget an install (app opt-out) → 204 |
+| GET | `/v1/legal` | `{ documents: { privacy?, terms? } }`, each `{ version, url, sha256, size, contentType, updatedAt }` — ETag'd |
+| GET | `/v1/legal/:doc` | current `privacy` or `terms` document (404 until one is uploaded); `X-Legal-Version` header |
+| GET | `/v1/legal/:doc/versions/:version` | a specific version, cacheable forever |
 
 Manifest example:
 
@@ -72,7 +75,9 @@ Dashboard numbers:
 login limited to 10 attempts / 15 min / IP). Overview (stat tiles, daily active users, version and
 platform shares, each exportable as CSV for the selected range via
 `GET /admin/api/analytics/export.csv?kind=daily|versions|platforms&days=30`) and Content (edit, create, upload, delete files; edit the manifest `meta`). JSON
-files are validated before saving. Plain HTML/CSS/JS in `admin/`, no build step.
+files are validated before saving. Legal (upload the privacy policy and terms of use as Markdown,
+text, HTML or PDF; each upload is a new version, old ones stay at their own URL, so the app can
+record which version a user accepted). Plain HTML/CSS/JS in `admin/`, no build step.
 
 Changing `ADMIN_PASSWORD` (or deleting `DATA_DIR/session-secret`) signs every session out.
 

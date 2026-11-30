@@ -63,7 +63,9 @@ document.querySelectorAll('[data-tab]').forEach((btn) =>
     document.querySelectorAll('[data-tab]').forEach((b) => b.setAttribute('aria-selected', String(b === btn)));
     $('#tab-overview').hidden = btn.dataset.tab !== 'overview';
     $('#tab-content').hidden = btn.dataset.tab !== 'content';
+    $('#tab-legal').hidden = btn.dataset.tab !== 'legal';
     if (btn.dataset.tab === 'content') loadFiles();
+    else if (btn.dataset.tab === 'legal') loadLegal();
     else loadOverview();
   }),
 );
@@ -422,6 +424,85 @@ $('#upload').addEventListener('change', async (e) => {
 window.addEventListener('beforeunload', (e) => {
   if (current?.dirty) e.preventDefault();
 });
+
+// ---- Legal --------------------------------------------------------------------------------
+const LEGAL = { privacy: 'Privacy policy', terms: 'Terms of use' };
+// The file input's type can be empty (e.g. .md on some systems): fall back to the extension.
+const LEGAL_EXT = { md: 'text/markdown', markdown: 'text/markdown', txt: 'text/plain', html: 'text/html', htm: 'text/html', pdf: 'application/pdf' };
+const fmtType = (t) => ({ 'text/markdown': 'Markdown', 'text/plain': 'Text', 'text/html': 'HTML', 'application/pdf': 'PDF' })[t.split(';')[0]] ?? t;
+
+async function loadLegal() {
+  const el = $('#legal-docs');
+  try {
+    const { documents } = await getJson('/legal');
+    el.innerHTML = Object.entries(LEGAL)
+      .map(([doc, title]) => {
+        const versions = documents[doc] ?? [];
+        const cur = versions[0];
+        const rows = versions
+          .map(
+            (v, i) => `<tr><td>v${v.version}${i === 0 ? ' <span class="muted">current</span>' : ''}</td><td>${esc(fmtType(v.contentType))}</td>
+              <td class="num">${esc(fmtBytes(v.size))}</td><td>${esc(new Date(v.updatedAt).toLocaleString())}</td>
+              <td class="num"><a class="ghost button small" href="/v1/legal/${doc}/versions/${v.version}" target="_blank" rel="noopener">Open</a>
+              <button class="ghost small danger" data-del="${doc}" data-v="${v.version}">Delete</button></td></tr>`,
+          )
+          .join('');
+        return `<section class="card">
+          <div class="card-head"><h3>${esc(title)}</h3>
+            <div class="actions">
+              ${cur ? `<a class="ghost button small" href="/v1/legal/${doc}" target="_blank" rel="noopener">Public link</a>` : ''}
+              <label class="primary button small">Upload new version<input type="file" data-upload="${doc}" accept=".md,.markdown,.txt,.html,.htm,.pdf" hidden></label>
+            </div>
+          </div>
+          <p class="muted">${cur ? `Current: v${cur.version}, ${esc(new Date(cur.updatedAt).toLocaleDateString())} · <code>/v1/legal/${doc}</code>` : 'Not published yet: the API returns 404.'}</p>
+          <p class="status" data-status="${doc}" role="status"></p>
+          ${rows ? `<div class="table-wrap"><table><thead><tr><th>Version</th><th>Type</th><th class="num">Size</th><th>Uploaded</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>` : ''}
+        </section>`;
+      })
+      .join('');
+    el.querySelectorAll('[data-upload]').forEach((input) => input.addEventListener('change', uploadLegal));
+    el.querySelectorAll('[data-del]').forEach((b) => b.addEventListener('click', () => deleteLegal(b.dataset.del, b.dataset.v)));
+  } catch (err) {
+    el.innerHTML = `<p class="error">${esc(err.message)}</p>`;
+  }
+}
+
+async function uploadLegal(e) {
+  const doc = e.target.dataset.upload;
+  const file = e.target.files?.[0];
+  e.target.value = '';
+  if (!file) return;
+  const type = LEGAL_EXT[file.name.split('.').pop().toLowerCase()];
+  if (!type) return alert('Upload a .md, .txt, .html or .pdf file.');
+  if (!confirm(`Publish ${file.name} as the new ${LEGAL[doc].toLowerCase()}? The app will see it right away.`)) return;
+  try {
+    const res = await fetch(`/admin/api/legal/${doc}`, {
+      method: 'POST',
+      headers: { 'X-Beacon-Admin': '1', 'Content-Type': type },
+      body: file,
+      credentials: 'same-origin',
+    });
+    if (res.status === 401) return showLogin();
+    const out = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(out.error || `HTTP ${res.status}`);
+    await loadLegal();
+    const s = document.querySelector(`[data-status="${doc}"]`);
+    s.textContent = `Published v${out.version}`;
+    s.className = 'status ok';
+  } catch (err) {
+    alert(err.message);
+  }
+}
+
+async function deleteLegal(doc, version) {
+  if (!confirm(`Delete ${LEGAL[doc].toLowerCase()} v${version}? Its URL will stop working.`)) return;
+  try {
+    await api(`/legal/${doc}/versions/${version}`, { method: 'DELETE' });
+    await loadLegal();
+  } catch (err) {
+    alert(err.message);
+  }
+}
 
 // ---- Boot ---------------------------------------------------------------------------------
 fetch('/admin/api/session', { credentials: 'same-origin' })

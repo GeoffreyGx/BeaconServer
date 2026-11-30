@@ -26,6 +26,7 @@
       <nav class="tabs" role="tablist">
         <button role="tab" data-tab="overview" aria-selected="true">Overview</button>
         <button role="tab" data-tab="content" aria-selected="false">Content</button>
+        <button role="tab" data-tab="legal" aria-selected="false">Legal</button>
       </nav>
       <button id="logout" class="ghost">Sign out</button>
     </header>
@@ -97,6 +98,16 @@
           <p id="editor-status" class="status" role="status"></p>
         </section>
       </div>
+    </main>
+
+    <!-- Legal -->
+    <main id="tab-legal" class="page" hidden>
+      <div class="toolbar">
+        <h2>Legal</h2>
+        <a class="ghost button" href="/v1/legal" target="_blank" rel="noopener">View API</a>
+      </div>
+      <p class="muted">Each upload publishes a new version (Markdown, plain text, HTML or PDF, max 5 MB). Older versions stay available at their own URL.</p>
+      <div class="grid2" id="legal-docs"></div>
     </main>
   </div>
 

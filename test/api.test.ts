@@ -111,3 +111,43 @@ describe('analytics', () => {
     expect(keys).not.toContain('tizen');
   });
 });
+
+describe('legal', () => {
+  const upload = (doc: string, body: string, type = 'text/markdown') =>
+    admin(`/legal/${doc}`, { method: 'POST', headers: { 'content-type': type }, body });
+
+  test('versions uploads and serves the latest', async () => {
+    expect((await app.request('/v1/legal/privacy')).status).toBe(404);
+    expect(((await (await app.request('/v1/legal')).json()) as any).documents).toEqual({});
+
+    expect((await upload('privacy', '# Privacy v1')).status).toBe(201);
+    const second: any = await (await upload('privacy', '# Privacy v2')).json();
+    expect(second.version).toBe(2);
+
+    const cur = await app.request('/v1/legal/privacy');
+    expect(await cur.text()).toBe('# Privacy v2');
+    expect(cur.headers.get('content-type')).toBe('text/markdown; charset=utf-8');
+    expect(cur.headers.get('content-security-policy')).toContain('sandbox');
+    expect(cur.headers.get('x-legal-version')).toBe('2');
+
+    const index: any = await (await app.request('/v1/legal')).json();
+    expect(index.documents.privacy.version).toBe(2);
+    expect(index.documents.terms).toBeUndefined();
+    const old = await app.request('/v1/legal/privacy/versions/1');
+    expect(await old.text()).toBe('# Privacy v1');
+    expect(old.headers.get('cache-control')).toContain('immutable');
+
+    expect((await admin('/legal/privacy/versions/2', { method: 'DELETE' })).status).toBe(200);
+    expect(await (await app.request('/v1/legal/privacy')).text()).toBe('# Privacy v1');
+  });
+
+  test('validates uploads', async () => {
+    expect((await upload('cookies', 'x')).status).toBe(404);
+    expect((await upload('terms', 'x', 'application/zip')).status).toBe(415);
+    expect((await upload('terms', 'not a pdf', 'application/pdf')).status).toBe(400);
+    expect((await upload('terms', '')).status).toBe(400);
+    expect((await app.request('/admin/api/legal/terms', { method: 'POST', headers: { cookie, 'content-type': 'text/plain' }, body: 'x' })).status).toBe(403);
+    expect((await upload('terms', '%PDF-1.7 …', 'application/pdf')).status).toBe(201);
+    expect((await app.request('/v1/legal/terms')).headers.get('content-type')).toBe('application/pdf');
+  });
+});
