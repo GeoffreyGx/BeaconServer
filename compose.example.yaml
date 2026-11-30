@@ -2,15 +2,19 @@
 #
 #   cp compose.example.yaml compose.yaml
 #   cp .env.example .env        # set ADMIN_PASSWORD (≥ 8 chars), PUBLIC_URL, TRUST_PROXY=1 behind a proxy
-#   docker compose up -d --build
+#   docker compose up -d
+#
+# It runs the image published by CI on ghcr.io. Update with `docker compose pull && docker compose up -d`.
+# To build from this checkout instead, uncomment `build: .` and run `docker compose up -d --build`.
 #
 # The server listens on 127.0.0.1:3000 only: put a reverse proxy with HTTPS in front of it
 # (Caddy, nginx, Traefik…) and set TRUST_PROXY=1 in .env.
 
 services:
   beacon:
-    build: .
-    image: beacon-server
+    # `latest` follows main; pin a release (e.g. :1.2) or a commit (:sha-a17f4ed) for stable deploys.
+    image: ghcr.io/geoffreygx/beaconserver:latest
+    # build: .
     restart: unless-stopped
     init: true
     env_file: .env

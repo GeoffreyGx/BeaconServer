@@ -125,13 +125,15 @@ docker build -t beacon-server .
 docker run -d -p 3000:3000 -v beacon-data:/data -e ADMIN_PASSWORD=… -e TRUST_PROXY=1 beacon-server
 ```
 
-Or with Docker Compose (reads `.env`; `DATA_DIR` and `PORT` are fixed inside the container):
+Or with Docker Compose (reads `.env`; `DATA_DIR` and `PORT` are fixed inside the container). The
+example runs the ghcr.io image; uncomment `build: .` in it to build from the checkout instead:
 
 ```bash
 cp compose.example.yaml compose.yaml   # adjust if needed (compose.yaml is gitignored)
 cp .env.example .env                   # ADMIN_PASSWORD, PUBLIC_URL, TRUST_PROXY=1
-docker compose up -d --build
+docker compose up -d
 docker compose logs -f beacon
+docker compose pull && docker compose up -d   # update to the latest image
 ```
 
 The example binds to `127.0.0.1:3000` (`BEACON_PORT` changes the host port) and uses the same
