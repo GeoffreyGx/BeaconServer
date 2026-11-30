@@ -59,11 +59,13 @@ src/module.ts            Module interface (name, migrations, public, admin, star
 src/modules/index.ts     list of enabled modules
 src/modules/content/     manifest + files, ETags
 src/modules/analytics/   ping, opt-out, dashboard summary
+src/modules/legal/       privacy policy / terms uploads, versioned, ?format=html pages
 src/lib/auth.ts          admin login, signed session cookie, X-Beacon-Admin check
 src/lib/rateLimit.ts     in-memory per-IP rate limiting
+src/lib/markdown.ts      small, escape-first Markdown → HTML renderer (legal pages)
 admin/                   dashboard (index.html, app.js, style.css)
 scripts/seed-demo.ts     fake analytics data
-test/api.test.ts         API tests
+test/                    API tests (api.test.ts) and renderer tests (markdown.test.ts)
 ```
 
 ## Conventions

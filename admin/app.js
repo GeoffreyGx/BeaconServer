@@ -443,14 +443,15 @@ async function loadLegal() {
           .map(
             (v, i) => `<tr><td>v${v.version}${i === 0 ? ' <span class="muted">current</span>' : ''}</td><td>${esc(fmtType(v.contentType))}</td>
               <td class="num">${esc(fmtBytes(v.size))}</td><td>${esc(new Date(v.updatedAt).toLocaleString())}</td>
-              <td class="num"><a class="ghost button small" href="/v1/legal/${doc}/versions/${v.version}" target="_blank" rel="noopener">Open</a>
+              <td class="num"><a class="ghost button small" href="/v1/legal/${doc}/versions/${v.version}?format=html" target="_blank" rel="noopener">Open</a>
               <button class="ghost small danger" data-del="${doc}" data-v="${v.version}">Delete</button></td></tr>`,
           )
           .join('');
         return `<section class="card">
           <div class="card-head"><h3>${esc(title)}</h3>
             <div class="actions">
-              ${cur ? `<a class="ghost button small" href="/v1/legal/${doc}" target="_blank" rel="noopener">Public link</a>` : ''}
+              ${cur ? `<a class="ghost button small" href="/v1/legal/${doc}?format=html" target="_blank" rel="noopener">Web page</a>
+                <a class="ghost button small" href="/v1/legal/${doc}" target="_blank" rel="noopener">Raw file</a>` : ''}
               <label class="primary button small">Upload new version<input type="file" data-upload="${doc}" accept=".md,.markdown,.txt,.html,.htm,.pdf" hidden></label>
             </div>
           </div>

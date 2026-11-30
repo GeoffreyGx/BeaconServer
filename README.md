@@ -27,9 +27,10 @@ DATA_DIR=./demo-data ADMIN_PASSWORD=demo-password bun dev
 | GET | `/v1/content/files/:name` | a content file — ETag = sha256; `?v=<sha256>` (the manifest's `url`) is cacheable forever |
 | POST | `/v1/analytics/ping` | `{ id, version, build?, platform, os? }` → 204 (30 req/min/IP) |
 | DELETE | `/v1/analytics/installs/:id` | forget an install (app opt-out) → 204 |
-| GET | `/v1/legal` | `{ documents: { privacy?, terms? } }`, each `{ version, url, sha256, size, contentType, updatedAt }` — ETag'd |
+| GET | `/v1/legal` | `{ documents: { privacy?, terms? } }`, each `{ version, url, htmlUrl, sha256, size, contentType, updatedAt }` — ETag'd |
 | GET | `/v1/legal/:doc` | current `privacy` or `terms` document (404 until one is uploaded); `X-Legal-Version` header |
 | GET | `/v1/legal/:doc/versions/:version` | a specific version, cacheable forever |
+| | `…?format=html` | on both routes above: Markdown / text rendered as a standalone, mobile-friendly web page (HTML and PDF are served as uploaded); `?format=raw` is the default |
 
 Manifest example:
 

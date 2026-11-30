@@ -137,6 +137,17 @@ describe('legal', () => {
     expect(await old.text()).toBe('# Privacy v1');
     expect(old.headers.get('cache-control')).toContain('immutable');
 
+    expect(index.documents.privacy.htmlUrl).toEndWith('/v1/legal/privacy/versions/2?format=html');
+
+    const page = await app.request('/v1/legal/privacy?format=html');
+    expect(page.headers.get('content-type')).toBe('text/html; charset=utf-8');
+    expect(page.headers.get('content-security-policy')).toContain('sandbox');
+    expect(page.headers.get('etag')).not.toBe(cur.headers.get('etag'));
+    const html = await page.text();
+    expect(html).toContain('<title>Privacy v2</title>');
+    expect(html).toContain('<h1>Privacy v2</h1>');
+    expect((await app.request('/v1/legal/privacy?format=pdf')).status).toBe(400);
+
     expect((await admin('/legal/privacy/versions/2', { method: 'DELETE' })).status).toBe(200);
     expect(await (await app.request('/v1/legal/privacy')).text()).toBe('# Privacy v1');
   });
@@ -149,5 +160,7 @@ describe('legal', () => {
     expect((await app.request('/admin/api/legal/terms', { method: 'POST', headers: { cookie, 'content-type': 'text/plain' }, body: 'x' })).status).toBe(403);
     expect((await upload('terms', '%PDF-1.7 …', 'application/pdf')).status).toBe(201);
     expect((await app.request('/v1/legal/terms')).headers.get('content-type')).toBe('application/pdf');
+    // A PDF has no HTML rendering: ?format=html serves it as is.
+    expect((await app.request('/v1/legal/terms?format=html')).headers.get('content-type')).toBe('application/pdf');
   });
 });
