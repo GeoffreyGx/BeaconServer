@@ -70,7 +70,8 @@ Dashboard numbers:
 
 `/admin` — sign in with `ADMIN_PASSWORD` (signed `HttpOnly` / `SameSite=Strict` cookie, 7 days;
 login limited to 10 attempts / 15 min / IP). Overview (stat tiles, daily active users, version and
-platform shares) and Content (edit, create, upload, delete files; edit the manifest `meta`). JSON
+platform shares, each exportable as CSV for the selected range via
+`GET /admin/api/analytics/export.csv?kind=daily|versions|platforms&days=30`) and Content (edit, create, upload, delete files; edit the manifest `meta`). JSON
 files are validated before saving. Plain HTML/CSS/JS in `admin/`, no build step.
 
 Changing `ADMIN_PASSWORD` (or deleting `DATA_DIR/session-secret`) signs every session out.

@@ -99,7 +99,12 @@ $('#toggle-table').addEventListener('click', () => {
   $('#toggle-table').textContent = t.hidden ? 'Show table' : 'Hide table';
 });
 
+// CSV exports are plain GET downloads (the session cookie is enough), for the selected range.
+const updateCsvLinks = () =>
+  document.querySelectorAll('[data-csv]').forEach((a) => (a.href = `/admin/api/analytics/export.csv?kind=${a.dataset.csv}&days=${days}`));
+
 async function loadOverview() {
+  updateCsvLinks();
   try {
     summaryData = await getJson(`/analytics/summary?days=${days}`);
     renderOverview();

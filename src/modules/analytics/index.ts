@@ -10,6 +10,7 @@
 //   DELETE /v1/analytics/installs/:id   → 204 (forget an install)
 // Admin:
 //   GET    /admin/api/analytics/summary?days=30
+//   GET    /admin/api/analytics/export.csv?kind=daily|versions|platforms&days=30   (CSV download)
 import type { Database } from 'bun:sqlite';
 import type { Module } from '../../module';
 import { rateLimit } from '../../lib/rateLimit';
@@ -81,6 +82,24 @@ function summary(db: Database, today: string, days: number) {
     platforms,
     daily,
   };
+}
+
+const EXPORT_KINDS = ['daily', 'versions', 'platforms'] as const;
+type ExportKind = (typeof EXPORT_KINDS)[number];
+
+/** RFC 4180 cell; text that a spreadsheet would run as a formula is prefixed with a quote. */
+function csvCell(v: string | number) {
+  if (typeof v === 'number') return String(v);
+  const s = /^[=+\-@\t\r]/.test(v) ? `'${v}` : v;
+  return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
+
+function toCsv(kind: ExportKind, s: ReturnType<typeof summary>) {
+  const rows: (string | number)[][] =
+    kind === 'daily'
+      ? [['day', 'active', 'new'], ...s.daily.map((d) => [d.day, d.active, d.new])]
+      : [[kind === 'versions' ? 'version' : 'platform', 'users', 'pct'], ...s[kind].map((r) => [r.key, r.count, Number(r.pct.toFixed(2))])];
+  return rows.map((r) => r.map(csvCell).join(',')).join('\r\n') + '\r\n';
 }
 
 export function analyticsModule(): Module {
@@ -157,9 +176,22 @@ export function analyticsModule(): Module {
     },
 
     admin(app, { db, config }) {
+      const parseDays = (q: string | undefined) => Math.min(365, Math.max(7, Number(q) || 30));
+
       app.get('/summary', (c) => {
-        const days = Math.min(365, Math.max(7, Number(c.req.query('days')) || 30));
-        return c.json(summary(db, dayInZone(Date.now(), config.timeZone), days));
+        return c.json(summary(db, dayInZone(Date.now(), config.timeZone), parseDays(c.req.query('days'))));
+      });
+
+      app.get('/export.csv', (c) => {
+        const kind = (c.req.query('kind') ?? 'daily') as ExportKind;
+        if (!EXPORT_KINDS.includes(kind)) return c.json({ error: `kind must be one of ${EXPORT_KINDS.join(', ')}` }, 400);
+        const days = parseDays(c.req.query('days'));
+        const today = dayInZone(Date.now(), config.timeZone);
+        return c.body(toCsv(kind, summary(db, today, days)), 200, {
+          'Content-Type': 'text/csv; charset=utf-8',
+          'Content-Disposition': `attachment; filename="beacon-${kind}-${days}d-${today}.csv"`,
+          'Cache-Control': 'no-store',
+        });
       });
     },
   };

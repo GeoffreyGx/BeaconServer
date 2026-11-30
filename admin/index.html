@@ -47,7 +47,10 @@
       <section class="card">
         <div class="card-head">
           <h3>Daily active users</h3>
-          <button class="ghost small" id="toggle-table">Show table</button>
+          <div class="actions">
+            <a class="ghost button small" data-csv="daily" download>Export CSV</a>
+            <button class="ghost small" id="toggle-table">Show table</button>
+          </div>
         </div>
         <div class="chart" id="dau-chart"></div>
         <div id="dau-table" class="table-wrap" hidden></div>
@@ -55,11 +58,11 @@
 
       <div class="grid2">
         <section class="card">
-          <div class="card-head"><h3>App versions</h3><span class="muted" id="versions-note"></span></div>
+          <div class="card-head"><h3>App versions</h3><span class="muted" id="versions-note"></span><a class="ghost button small" data-csv="versions" download>Export CSV</a></div>
           <div id="versions-chart"></div>
         </section>
         <section class="card">
-          <div class="card-head"><h3>Platforms</h3><span class="muted" id="platforms-note"></span></div>
+          <div class="card-head"><h3>Platforms</h3><span class="muted" id="platforms-note"></span><a class="ghost button small" data-csv="platforms" download>Export CSV</a></div>
           <div id="platforms-chart"></div>
         </section>
       </div>

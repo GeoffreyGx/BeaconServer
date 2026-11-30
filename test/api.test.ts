@@ -86,6 +86,17 @@ describe('analytics', () => {
     expect(s.daily).toHaveLength(7);
     expect(s.daily.at(-1).new).toBe(2);
 
+    const csv = await admin('/analytics/export.csv?kind=versions&days=7');
+    expect(csv.headers.get('content-type')).toStartWith('text/csv');
+    expect(csv.headers.get('content-disposition')).toContain('attachment');
+    expect(await csv.text()).toBe('version,users,pct\r\n1.1.0,1,50\r\n1.0.0,1,50\r\n');
+    const daily = (await (await admin('/analytics/export.csv?days=7')).text()).trim().split('\r\n');
+    expect(daily[0]).toBe('day,active,new');
+    expect(daily).toHaveLength(8);
+    expect(daily.at(-1)).toEndWith(',2,2');
+    expect((await admin('/analytics/export.csv?kind=installs')).status).toBe(400);
+    expect((await app.request('/admin/api/analytics/export.csv')).status).toBe(401);
+
     expect((await app.request(`/v1/analytics/installs/${b}`, { method: 'DELETE' })).status).toBe(204);
     expect(((await (await admin('/analytics/summary')).json()) as any).totalUsers).toBe(1);
   });

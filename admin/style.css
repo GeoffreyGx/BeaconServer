@@ -88,7 +88,7 @@ button:focus-visible, .button:focus-visible, input:focus-visible, textarea:focus
 button.primary { background: var(--primary); color: var(--primary-ink); border-color: transparent; }
 button.primary:hover { filter: brightness(1.08); }
 button.ghost, .button.ghost { background: transparent; }
-button.small { padding: 4px 10px; font-size: 13px; }
+button.small, .button.small { padding: 4px 10px; font-size: 13px; }
 button.danger { color: var(--danger); }
 button:disabled { opacity: 0.5; cursor: default; }
 input[type='password'], input[type='text'] {
