@@ -109,6 +109,17 @@ URLs in the manifest).
 
 ## Deploying
 
+Every push to `main` builds a multi-arch image (amd64 + arm64) and publishes it to
+`ghcr.io/geoffreygx/beaconserver` (tags `latest`, `main`, `sha-<commit>`; a `v1.2.3` tag also
+publishes `1.2.3` and `1.2`). See `.github/workflows/docker.yml`. Pull requests are tested and built,
+not published.
+
+```bash
+docker run -d -p 3000:3000 -v beacon-data:/data -e ADMIN_PASSWORD=… -e TRUST_PROXY=1 ghcr.io/geoffreygx/beaconserver:latest
+```
+
+Or build it yourself:
+
 ```bash
 docker build -t beacon-server .
 docker run -d -p 3000:3000 -v beacon-data:/data -e ADMIN_PASSWORD=… -e TRUST_PROXY=1 beacon-server
