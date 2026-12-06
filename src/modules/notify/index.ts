@@ -78,6 +78,9 @@ export function notifyModule(overrides: NotifyModuleOptions = {}): NotifyModule 
     const n = config.notify;
     const enabled = overrides.enabled ?? n.enabled;
     const senders = 'apns' in overrides || 'fcm' in overrides || !enabled ? { apns: null, fcm: null } : sendersFromConfig(n);
+    if (senders.apns && !(overrides.iosBundleIds ?? n.iosBundleIds).length) {
+      console.warn('[notify] APNs key set but NOTIFY_IOS_BUNDLE_IDS is empty: iOS subscriptions are refused');
+    }
     engine = new NotifyEngine(db, {
       enabled,
       hashPattern: new RegExp(n.hashPattern),

@@ -15,8 +15,11 @@ if (adminPassword.length < 8) {
   throw new Error('ADMIN_PASSWORD must be set (at least 8 characters). See .env.example.');
 }
 
-const list = (name: string, fallback: string) =>
-  (process.env[name] ?? fallback).split(',').map((s) => s.trim()).filter(Boolean);
+const list = (name: string) =>
+  (process.env[name] ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+
+/** Push key files live in ./keys: a file name is looked up there, an absolute path is used as is. */
+export const keyFilePath = (value: string | undefined) => (value?.trim() ? resolve('keys', value.trim()) : '');
 
 // The export hash looks like a defuse/php-encryption ciphertext: 'def50200' + lowercase hex
 // (176 characters seen), a new one at every login.
@@ -44,11 +47,12 @@ export const config = {
     hashPattern,
     concurrency: Math.max(1, int('NOTIFY_CONCURRENCY', 4)),
     maxSubscriptions: int('NOTIFY_MAX_SUBSCRIPTIONS', 5000),
-    iosBundleIds: list('NOTIFY_IOS_BUNDLE_IDS', 'com.geoffreygx.beacon-au,com.geoffreygx.beacon-au.dev'),
-    apnsKeyP8: process.env.APNS_KEY_P8 ?? '',
+    /** iOS apps allowed as APNs topic; empty = iOS subscriptions refused. */
+    iosBundleIds: list('NOTIFY_IOS_BUNDLE_IDS'),
+    apnsKeyP8: keyFilePath(process.env.APNS_KEY_P8),
     apnsKeyId: process.env.APNS_KEY_ID ?? '',
     apnsTeamId: process.env.APNS_TEAM_ID ?? '',
-    fcmServiceAccount: process.env.FCM_SERVICE_ACCOUNT ?? '',
+    fcmServiceAccount: keyFilePath(process.env.FCM_SERVICE_ACCOUNT),
   },
 };
 

@@ -160,14 +160,14 @@ Environment variables (`.env`, see `.env.example`):
 | `NOTIFY_HASH_PATTERN` | `^def50200[0-9a-f]{64,4088}$` | accepted format of the ICS export hash |
 | `NOTIFY_CONCURRENCY` | `4` | max simultaneous requests to the university (always 250 ms apart) |
 | `NOTIFY_MAX_SUBSCRIPTIONS` | `5000` | total cap (`503 { error: 'full' }` beyond) |
-| `NOTIFY_IOS_BUNDLE_IDS` | `com.geoffreygx.beacon-au,com.geoffreygx.beacon-au.dev` | iOS apps allowed as APNs topic (first = default) |
-| `APNS_KEY_P8`, `APNS_KEY_ID`, `APNS_TEAM_ID` | empty | APNs key file, its key ID, your team ID (iOS refused without them) |
-| `FCM_SERVICE_ACCOUNT` | empty | Firebase service account JSON file (Android refused without it) |
+| `APNS_KEY_P8`, `APNS_KEY_ID`, `APNS_TEAM_ID` | empty | APNs key file name, its key ID, your team ID (iOS refused without them) |
+| `NOTIFY_IOS_BUNDLE_IDS` | empty | comma-separated iOS bundle IDs allowed as APNs topic, first = default (iOS refused if empty) |
+| `FCM_SERVICE_ACCOUNT` | empty | Firebase service account JSON file name (Android refused without it) |
 
-Keep the push key files in `./keys` (gitignored, kept out of the Docker build) and give their paths
-relative to the repo root, e.g. `APNS_KEY_P8=./keys/AuthKey_ABC123.p8`: the same paths work for
-`bun dev` and in the Compose example, which mounts `./keys` read-only at `/app/keys` (the container
-runs from `/app`). The files must be readable by the container's user (`chmod 644 keys/*`).
+Push key files go in `./keys` (gitignored, kept out of the Docker build) and the variables take just
+their names, e.g. `APNS_KEY_P8=AuthKey_ABC123.p8` (an absolute path also works). The Compose example
+mounts `./keys` read-only in the container; the files must be readable by its user
+(`chmod 644 keys/*`).
 
 ## Deploying
 

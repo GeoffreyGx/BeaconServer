@@ -11,7 +11,7 @@ import { join } from 'node:path';
 process.env.ADMIN_PASSWORD = 'test-password';
 process.env.DATA_DIR = mkdtempSync(join(tmpdir(), 'beacon-test-'));
 
-const { config } = await import('../src/config');
+const { config, keyFilePath } = await import('../src/config');
 const { openDatabase, migrate } = await import('../src/db');
 const { createApp } = await import('../src/app');
 const { notifyModule } = await import('../src/modules/notify');
@@ -192,6 +192,7 @@ function setup(o: NotifyModuleOptions = {}, shared?: { dataDir: string }) {
     timeoutMs: 3000,
     apns: stubSender(sent, results),
     fcm: stubSender(sent, results),
+    iosBundleIds: ['com.geoffreygx.beacon-au', 'com.geoffreygx.beacon-au.dev'],
     ...o,
   });
   migrate(db, [mod]);
@@ -521,6 +522,22 @@ describe('API', () => {
     const res = await h.post(subBody(newHash(ics({ events: classes(MON_10H) })), { platform: 'android', pushToken: androidToken(), apnsEnv: undefined, bundleId: undefined }));
     expect(res.status).toBe(422);
     expect(await res.json()).toEqual({ error: 'platform' });
+  });
+
+  test('no iOS bundle ID configured → iOS refused (no default)', async () => {
+    const h = setup({ iosBundleIds: [] });
+    const res = await h.post(subBody(newHash(ics({ events: classes(MON_10H) }))));
+    expect(res.status).toBe(422);
+    expect(await res.json()).toEqual({ error: 'platform' });
+    expect(h.engine.summary().configured).toEqual({ ios: false, android: true });
+  });
+
+  test('push key settings are file names in ./keys (absolute paths kept)', () => {
+    expect(keyFilePath('AuthKey_ABC123.p8')).toBe(join(process.cwd(), 'keys', 'AuthKey_ABC123.p8'));
+    expect(keyFilePath(' firebase.json ')).toBe(join(process.cwd(), 'keys', 'firebase.json'));
+    expect(keyFilePath('/run/secrets/apns.p8')).toBe('/run/secrets/apns.p8');
+    expect(keyFilePath('')).toBe('');
+    expect(keyFilePath(undefined)).toBe('');
   });
 
   test('the feed is checked once: 422 feed / 502 upstream', async () => {

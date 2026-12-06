@@ -438,10 +438,11 @@ export class NotifyEngine {
     if ('invalid' in parsed) return fail(400, 'invalid', { field: parsed.invalid });
     const missing = REQUIRED.find((k) => parsed.fields[k] === undefined);
     if (missing) return fail(400, 'invalid', { field: missing });
+    // Before the platform-specific checks: an unconfigured platform isn't the app's mistake.
+    if (!this.sender(parsed.fields.platform!)) return fail(422, 'platform');
     const done = this.complete(parsed.fields);
     if ('invalid' in done) return fail(400, 'invalid', { field: done.invalid });
     const f = done.fields;
-    if (!this.sender(f.platform)) return fail(422, 'platform');
     if (this.countSubs() >= this.o.maxSubscriptions) return fail(503, 'full');
 
     const fetched = await this.fetchCalendar(f.hash);
@@ -511,10 +512,10 @@ export class NotifyEngine {
       appVersion: p.appVersion ?? sub.app_version,
     };
     if (merged.pushToken === undefined) return fail(400, 'invalid', { field: 'pushToken' });
+    if (!this.sender(merged.platform!)) return fail(422, 'platform');
     const done = this.complete(merged);
     if ('invalid' in done) return fail(400, 'invalid', { field: done.invalid });
     const f = done.fields;
-    if (!this.sender(f.platform)) return fail(422, 'platform');
 
     // A new hash (or the same one while in 'refresh', to give it another chance) is checked once.
     let cal: Calendar | null = null;
