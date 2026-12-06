@@ -1,5 +1,7 @@
-// In-memory fixed-window rate limiter, keyed by client IP. Good enough for a single instance.
+// In-memory fixed-window rate limiter, keyed by client IP (an IPv6 /64 counts as one). Good
+// enough for a single instance.
 import { createMiddleware } from 'hono/factory';
+import { rateLimitKey } from './clientIp';
 import type { Env } from '../module';
 
 export function rateLimit({ limit, windowMs }: { limit: number; windowMs: number }) {
@@ -11,7 +13,7 @@ export function rateLimit({ limit, windowMs }: { limit: number; windowMs: number
 
   return createMiddleware<Env>(async (c, next) => {
     const now = Date.now();
-    const key = c.get('ip');
+    const key = rateLimitKey(c.get('ip'));
     let entry = hits.get(key);
     if (!entry || entry.resetAt <= now) {
       entry = { count: 0, resetAt: now + windowMs };

@@ -12,8 +12,9 @@
 //   GET    /admin/api/analytics/summary?days=30
 //   GET    /admin/api/analytics/export.csv?kind=daily|versions|platforms&days=30   (CSV download)
 import type { Database } from 'bun:sqlite';
-import type { Module } from '../../module';
+import { transaction } from '../../db';
 import { rateLimit } from '../../lib/rateLimit';
+import type { Module } from '../../module';
 import { addDays, compareVersions, dayInZone } from './util';
 
 const ID_RE = /^[A-Za-z0-9-]{16,64}$/;
@@ -38,7 +39,9 @@ function parsePing(body: unknown): Ping | null {
 function summary(db: Database, today: string, days: number) {
   const from = addDays(today, -(days - 1));
   const activeSince = (n: number) =>
-    db.query<{ n: number }, [string]>('SELECT COUNT(DISTINCT install_id) AS n FROM activity WHERE day >= ?').get(addDays(today, -(n - 1)))!.n;
+    db
+      .query<{ n: number }, [string]>('SELECT COUNT(DISTINCT install_id) AS n FROM activity WHERE day >= ?')
+      .get(addDays(today, -(n - 1)))!.n;
 
   const totalUsers = db.query<{ n: number }, []>('SELECT COUNT(*) AS n FROM installs').get()!.n;
 
@@ -57,13 +60,17 @@ function summary(db: Database, today: string, days: number) {
 
   const activeByDay = new Map(
     db
-      .query<{ day: string; n: number }, [string]>('SELECT day, COUNT(*) AS n FROM activity WHERE day >= ? GROUP BY day')
+      .query<{ day: string; n: number }, [string]>(
+        'SELECT day, COUNT(*) AS n FROM activity WHERE day >= ? GROUP BY day',
+      )
       .all(from)
       .map((r) => [r.day, r.n]),
   );
   const newByDay = new Map(
     db
-      .query<{ day: string; n: number }, [string]>('SELECT first_day AS day, COUNT(*) AS n FROM installs WHERE first_day >= ? GROUP BY first_day')
+      .query<{ day: string; n: number }, [string]>(
+        'SELECT first_day AS day, COUNT(*) AS n FROM installs WHERE first_day >= ? GROUP BY first_day',
+      )
       .all(from)
       .map((r) => [r.day, r.n]),
   );
@@ -98,7 +105,10 @@ function toCsv(kind: ExportKind, s: ReturnType<typeof summary>) {
   const rows: (string | number)[][] =
     kind === 'daily'
       ? [['day', 'active', 'new'], ...s.daily.map((d) => [d.day, d.active, d.new])]
-      : [[kind === 'versions' ? 'version' : 'platform', 'users', 'pct'], ...s[kind].map((r) => [r.key, r.count, Number(r.pct.toFixed(2))])];
+      : [
+          [kind === 'versions' ? 'version' : 'platform', 'users', 'pct'],
+          ...s[kind].map((r) => [r.key, r.count, Number(r.pct.toFixed(2))]),
+        ];
   return rows.map((r) => r.map(csvCell).join(',')).join('\r\n') + '\r\n';
 }
 
@@ -149,10 +159,11 @@ export function analyticsModule(): Module {
         `INSERT INTO activity (day, install_id, app_version, platform) VALUES ($day, $id, $version, $platform)
          ON CONFLICT(day, install_id) DO UPDATE SET app_version = $version, platform = $platform`,
       );
-      const record = db.transaction((p: Ping, day: string, now: number) => {
-        upsertInstall.run({ id: p.id, day, now, version: p.version, build: p.build, platform: p.platform, os: p.os });
-        upsertActivity.run({ day, id: p.id, version: p.version, platform: p.platform });
-      });
+      const record = (p: Ping, day: string, now: number) =>
+        transaction(db, () => {
+          upsertInstall.run({ id: p.id, day, now, version: p.version, build: p.build, platform: p.platform, os: p.os });
+          upsertActivity.run({ day, id: p.id, version: p.version, platform: p.platform });
+        });
 
       app.use('*', rateLimit({ limit: 30, windowMs: 60_000 }));
 
@@ -167,10 +178,10 @@ export function analyticsModule(): Module {
       app.delete('/installs/:id', (c) => {
         const id = c.req.param('id');
         if (!ID_RE.test(id)) return c.json({ error: 'Invalid id' }, 400);
-        db.transaction(() => {
+        transaction(db, () => {
           db.query('DELETE FROM activity WHERE install_id = ?').run(id);
           db.query('DELETE FROM installs WHERE id = ?').run(id);
-        })();
+        });
         return c.body(null, 204);
       });
     },
@@ -184,7 +195,8 @@ export function analyticsModule(): Module {
 
       app.get('/export.csv', (c) => {
         const kind = (c.req.query('kind') ?? 'daily') as ExportKind;
-        if (!EXPORT_KINDS.includes(kind)) return c.json({ error: `kind must be one of ${EXPORT_KINDS.join(', ')}` }, 400);
+        if (!EXPORT_KINDS.includes(kind))
+          return c.json({ error: `kind must be one of ${EXPORT_KINDS.join(', ')}` }, 400);
         const days = parseDays(c.req.query('days'));
         const today = dayInZone(Date.now(), config.timeZone);
         return c.body(toCsv(kind, summary(db, today, days)), 200, {

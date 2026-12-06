@@ -7,11 +7,16 @@
 // cache and download only what changed. `meta` is free-form JSON edited in the dashboard
 // (e.g. minimum app version, announcements, feature flags).
 //
+// HTML, SVG and XML files are served with a sandbox CSP: they can't run scripts on this origin.
+//
 // Admin: list / read / write / delete files, read / write `meta`.
-import { createHash } from 'node:crypto';
-import { mkdirSync, readdirSync, renameSync, rmSync, statSync, writeFileSync, existsSync, readFileSync } from 'node:fs';
-import { extname, join } from 'node:path';
+import { createHash, randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { basename, dirname, extname, join } from 'node:path';
 import type { Context } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
+import { etagMatches, SANDBOX_CSP } from '../../lib/http';
+import { rateLimit } from '../../lib/rateLimit';
 import type { Module } from '../../module';
 
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
@@ -36,6 +41,8 @@ const TYPES: Record<string, string> = {
   '.pdf': 'application/pdf',
 };
 const contentType = (name: string) => TYPES[extname(name).toLowerCase()] ?? 'application/octet-stream';
+/** Types a browser opens as a document that can run scripts. */
+const scriptable = (type: string) => /^(text\/html|image\/svg\+xml|application\/xml)\b/.test(type);
 const isText = (name: string) => /charset=utf-8|svg/.test(contentType(name));
 
 type FileInfo = { name: string; sha256: string; size: number; contentType: string; updatedAt: number };
@@ -56,10 +63,20 @@ export function contentModule(): Module {
     if (!st.isFile()) return null;
     let cached = hashCache.get(name);
     if (!cached || cached.mtimeMs !== st.mtimeMs || cached.size !== st.size) {
-      cached = { mtimeMs: st.mtimeMs, size: st.size, sha256: createHash('sha256').update(readFileSync(path)).digest('hex') };
+      cached = {
+        mtimeMs: st.mtimeMs,
+        size: st.size,
+        sha256: createHash('sha256').update(readFileSync(path)).digest('hex'),
+      };
       hashCache.set(name, cached);
     }
-    return { name, sha256: cached.sha256, size: st.size, contentType: contentType(name), updatedAt: Math.round(st.mtimeMs) };
+    return {
+      name,
+      sha256: cached.sha256,
+      size: st.size,
+      contentType: contentType(name),
+      updatedAt: Math.round(st.mtimeMs),
+    };
   }
 
   const list = () =>
@@ -77,11 +94,19 @@ export function contentModule(): Module {
     }
   };
 
-  /** Atomic write: a reader never sees a half-written file. */
+  /**
+   * Atomic write: a reader never sees a half-written file. The temporary file starts with a dot,
+   * so NAME_RE keeps it out of the listings even if a crash leaves it behind.
+   */
   function writeAtomic(path: string, data: Uint8Array | string) {
-    const tmp = `${path}.${process.pid}.tmp`;
-    writeFileSync(tmp, data);
-    renameSync(tmp, path);
+    const tmp = join(dirname(path), `.${basename(path)}.${randomUUID()}.tmp`);
+    try {
+      writeFileSync(tmp, data);
+      renameSync(tmp, path);
+    } catch (err) {
+      rmSync(tmp, { force: true });
+      throw err;
+    }
   }
 
   const badName = (c: Context) => c.json({ error: 'Invalid file name (letters, digits, . _ -, max 100 chars)' }, 400);
@@ -93,10 +118,17 @@ export function contentModule(): Module {
       dir = join(config.dataDir, 'content');
       metaFile = join(config.dataDir, 'manifest-meta.json');
       mkdirSync(dir, { recursive: true });
-      if (!existsSync(metaFile)) writeAtomic(metaFile, JSON.stringify({ minAppVersion: '1.0.0', announcement: null }, null, 2));
+      // Leftovers of writes interrupted by a crash.
+      for (const n of readdirSync(dir))
+        if (n.startsWith('.') && n.endsWith('.tmp')) rmSync(join(dir, n), { force: true });
+      if (!existsSync(metaFile))
+        writeAtomic(metaFile, JSON.stringify({ minAppVersion: '1.0.0', announcement: null }, null, 2));
     },
 
     public(app, { config }) {
+      // Generous: the app polls the manifest, and many students can share one campus IP.
+      app.use('*', rateLimit({ limit: 600, windowMs: 60_000 }));
+
       app.get('/manifest.json', (c) => {
         const files = list();
         const meta = readMeta();
@@ -108,7 +140,7 @@ export function contentModule(): Module {
         const etag = `"${revision}"`;
         c.header('ETag', etag);
         c.header('Cache-Control', 'no-cache');
-        if (c.req.header('if-none-match') === etag) return c.body(null, 304);
+        if (etagMatches(c.req.header('if-none-match'), etag)) return c.body(null, 304);
         return c.json({
           schema: 1,
           revision,
@@ -138,9 +170,10 @@ export function contentModule(): Module {
         c.header('ETag', etag);
         c.header('Content-Type', f.contentType);
         c.header('X-Content-Type-Options', 'nosniff');
+        if (scriptable(f.contentType)) c.header('Content-Security-Policy', SANDBOX_CSP);
         // A request pinned to the current hash can be cached forever; otherwise revalidate.
         c.header('Cache-Control', c.req.query('v') === f.sha256 ? 'public, max-age=31536000, immutable' : 'no-cache');
-        if (c.req.header('if-none-match') === etag) return c.body(null, 304);
+        if (etagMatches(c.req.header('if-none-match'), etag)) return c.body(null, 304);
         return c.body(await Bun.file(join(dir, name)).arrayBuffer());
       });
     },
@@ -154,15 +187,20 @@ export function contentModule(): Module {
         const f = info(name);
         if (!f) return c.json({ error: 'Not found' }, 404);
         c.header('Content-Type', f.contentType);
+        c.header('X-Content-Type-Options', 'nosniff');
+        if (scriptable(f.contentType)) c.header('Content-Security-Policy', SANDBOX_CSP);
         c.header('Cache-Control', 'no-store');
         return c.body(await Bun.file(join(dir, name)).arrayBuffer());
       });
 
-      app.put('/files/:name', async (c) => {
+      const sizeLimit = bodyLimit({
+        maxSize: MAX_BYTES,
+        onError: (c) => c.json({ error: 'File too large (max 10 MB)' }, 413),
+      });
+      app.put('/files/:name', sizeLimit, async (c) => {
         const name = c.req.param('name');
         if (!NAME_RE.test(name)) return badName(c);
         const body = new Uint8Array(await c.req.arrayBuffer());
-        if (body.byteLength > MAX_BYTES) return c.json({ error: 'File too large (max 10 MB)' }, 413);
         if (extname(name).toLowerCase() === '.json') {
           try {
             JSON.parse(new TextDecoder().decode(body));

@@ -8,7 +8,8 @@ analytics, and a password-protected admin dashboard. Bun + [Hono](https://hono.d
 bun install
 cp .env.example .env      # set ADMIN_PASSWORD
 bun dev                   # http://localhost:3000, dashboard at /admin
-bun test && bun run typecheck
+bun run check             # typecheck, lint (ESLint), format check (Prettier), tests
+bun run format            # format everything with Prettier
 ```
 
 Preview the dashboard with fake data:
@@ -119,8 +120,9 @@ platform shares, each exportable as CSV for the selected range via
 files are validated before saving. Legal (upload the privacy policy and terms of use as Markdown,
 text, HTML or PDF; each upload is a new version, old ones stay at their own URL, so the app can
 record which version a user accepted). Notifications (subscriptions by platform and status, feeds,
-requests to the university and pushes over 24 h, pause state, a pause switch: counts only). Plain
-HTML/CSS/JS in `admin/`, no build step.
+requests to the university and pushes over 24 h, pause state, a pause switch: counts only). The
+top bar shows your IP as the server reads it, to check `TRUST_PROXY`. Plain HTML/CSS/JS in
+`admin/`, no build step.
 
 Changing `ADMIN_PASSWORD` (or deleting `DATA_DIR/session-secret`) signs every session out.
 
@@ -154,7 +156,7 @@ Environment variables (`.env`, see `.env.example`):
 | `DATA_DIR` | `./data` | database, session secret, `content/`, `manifest-meta.json`, `notify-key` |
 | `TIME_ZONE` | `Europe/Paris` | how "days" are counted (analytics, notification cadence and quiet hours) |
 | `RETENTION_DAYS` | `400` | how long daily activity rows are kept |
-| `TRUST_PROXY` | `0` | `1` behind a reverse proxy, so rate limiting reads `X-Forwarded-For` |
+| `TRUST_PROXY` | `0` | number of reverse proxies in front of the server, so rate limiting reads the client's IP from `X-Forwarded-For` (see Deploying) |
 | `PUBLIC_URL` | empty | base of the manifest's file URLs, e.g. `https://api.example.com` (empty = relative) |
 | `NOTIFY_ENABLED` | `0` | `1` turns timetable notifications on (only with the university's agreement) |
 | `NOTIFY_HASH_PATTERN` | `^def50200[0-9a-f]{64,4088}$` | accepted format of the ICS export hash |
@@ -210,7 +212,12 @@ docker compose pull && docker compose up -d   # update to the latest image
 The example binds to `127.0.0.1:3000` (edit `ports` in your `compose.yaml` to change it) and uses the same
 `beacon-data` volume as `docker run`. The image has a healthcheck on `/health`.
 
-Put it behind HTTPS (Caddy, nginx, a PaaS…). Back up the `/data` volume. Run from the repo root
+Put it behind HTTPS (Caddy, nginx, a PaaS…) and set `TRUST_PROXY` to the number of proxies a
+request goes through, each of which appends to `X-Forwarded-For`: `1` for a single reverse proxy,
+`2` for, say, Cloudflare then Caddy. The server takes the client's IP that many entries from the
+right, so a client can't pick its own by sending the header. Check it: the dashboard's top bar must
+show your real public IP. Too low, it shows a proxy's address and every user shares one rate limit;
+too high, clients can forge it. Back up the `/data` volume. Run from the repo root
 (the dashboard is served from `./admin`). Then set `EXPO_PUBLIC_BEACON_API_URL` in the app's
 `.env.local` / EAS environment to the public URL.
 

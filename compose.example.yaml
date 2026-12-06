@@ -4,20 +4,20 @@
 
 services:
   beacon:
-    image: ghcr.io/geoffreygx/beaconserver:latest  # newest release; or pin one, e.g. :1.2
-    # build: .                                      # to build from this checkout instead
+    image: ghcr.io/geoffreygx/beaconserver:latest # newest release; or pin one, e.g. :1.2
+    # build: . # to build from this checkout instead
     restart: unless-stopped
     init: true
     env_file: .env
-    environment:  # fixed in the container, whatever .env says
+    environment: # fixed in the container, whatever .env says
       DATA_DIR: /data
       PORT: "3000"
     ports:
-      - "127.0.0.1:3000:3000"  # localhost only: put an HTTPS reverse proxy in front
+      - "127.0.0.1:3000:3000" # localhost only: put an HTTPS reverse proxy in front
     volumes:
       - beacon-data:/data
-      - ./keys:/app/keys:ro  # push keys (APNS_KEY_P8, FCM_SERVICE_ACCOUNT)
+      - ./keys:/app/keys:ro # push keys (APNS_KEY_P8, FCM_SERVICE_ACCOUNT)
 
 volumes:
   beacon-data:
-    name: beacon-data  # same volume as `docker run` in the README
+    name: beacon-data # same volume as `docker run` in the README

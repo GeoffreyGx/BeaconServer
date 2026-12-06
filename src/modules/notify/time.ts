@@ -39,7 +39,15 @@ export function zonedParts(ms: number, timeZone: string) {
 }
 
 /** UTC timestamp of a local time in `timeZone` (out-of-range fields roll over, like Date.UTC). */
-export function zonedToUtc(year: number, month: number, day: number, hour: number, minute: number, second: number, timeZone: string) {
+export function zonedToUtc(
+  year: number,
+  month: number,
+  day: number,
+  hour: number,
+  minute: number,
+  second: number,
+  timeZone: string,
+) {
   const asUtc = Date.UTC(year, month - 1, day, hour, minute, second);
   const offsetAt = (t: number) => {
     const p = zonedParts(t, timeZone);

@@ -16,8 +16,7 @@ export const sha256 = (s: string) => createHash('sha256').update(s).digest('hex'
 export const titleDigest = (title: string) => sha256(title).slice(0, 32);
 
 /** Same rule as the app's normalizeSearch (src/lib/events.ts): lowercase, no accents, no spaces. */
-export const normalizeSearch = (s: string) =>
-  s.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/\s+/g, '');
+export const normalizeSearch = (s: string) => s.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/\s+/g, '');
 
 /**
  * Holidays ("Férié", isHoliday in the app) and travel times ("Temps de déplacement", isTravelTime)

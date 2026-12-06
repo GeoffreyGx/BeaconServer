@@ -1,6 +1,7 @@
 // The notify module's logic: subscriptions, feeds (one per timetable), polling, change detection,
 // push dispatch and cleanup. Routes live in index.ts; this file has no HTTP framework in it, and
-// takes its clock, randomness and push senders as options so tests can drive it.
+// takes its clock, randomness and push senders as options so tests can drive it. The schema is in
+// schema.ts, input validation in validate.ts.
 //
 // Model
 // - A feed is one timetable, keyed by sha256(normalized name). Several subscriptions (and so
@@ -13,6 +14,7 @@
 // - Pending pushes are flags on the subscription (change_due, refresh_due): quiet hours and the
 //   30-min collapse are just conditions of the dispatcher.
 import type { Database } from 'bun:sqlite';
+import { transaction } from '../../db';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { parseIcs, type Calendar } from './ics';
 import type { PushMessage, PushResult, PushSender, PushTarget } from './push';
@@ -20,67 +22,10 @@ import { decrypt, encrypt, loadKey, secretMatches, sha256hex } from './secrets';
 import { nameDigest, parseSnapshot, sameOnSharedWindow, toSnapshot, type Snapshot } from './snapshot';
 import { DAY, HOUR, MINUTE, isQuietHours, pollInterval } from './time';
 import { Upstream, Watchdog } from './upstream';
+import type { Feed, Sub } from './schema';
+import { completeFields, ID_RE, parseFields, REQUIRED, SECRET_RE, type Fields, type Texts } from './validate';
 
 export const FEED_BASE_URL = 'https://edt-api.univ-avignon.fr/api/exportAgenda/tdoption/';
-
-export const MIGRATIONS = [
-  `CREATE TABLE notify_feeds (
-     id TEXT PRIMARY KEY,
-     name_sha256 TEXT NOT NULL,
-     state TEXT NOT NULL DEFAULT 'ok',            -- ok | dead (no usable hash left)
-     snapshot_json TEXT NOT NULL,                 -- reference: { at, events: [[start, end, digest]] }
-     pending_json TEXT,                           -- a different state seen once, waiting for confirmation
-     etag TEXT,
-     last_modified TEXT,
-     last_full_at INTEGER,                        -- last 200 answer
-     poll_sub_id TEXT,                            -- whose hash is polled
-     next_poll_at INTEGER NOT NULL,
-     failures INTEGER NOT NULL DEFAULT 0,
-     last_ok_at INTEGER,
-     last_error_at INTEGER,
-     last_status INTEGER,
-     created_at INTEGER NOT NULL
-   ) WITHOUT ROWID;
-   CREATE INDEX notify_feeds_name ON notify_feeds(name_sha256);
-   CREATE INDEX notify_feeds_due ON notify_feeds(state, next_poll_at);
-   CREATE TABLE notify_subscriptions (
-     id TEXT PRIMARY KEY,
-     secret_sha256 TEXT NOT NULL,
-     feed_id TEXT NOT NULL REFERENCES notify_feeds(id),
-     hash_enc TEXT NOT NULL,
-     hash_ok INTEGER NOT NULL DEFAULT 1,
-     hash_failures INTEGER NOT NULL DEFAULT 0,
-     valid_until INTEGER,
-     hash_checked_at INTEGER,
-     diverged INTEGER NOT NULL DEFAULT 0,
-     platform TEXT NOT NULL,
-     push_token_enc TEXT NOT NULL,
-     push_token_sha256 TEXT NOT NULL,
-     apns_env TEXT,
-     bundle_id TEXT,
-     lang TEXT NOT NULL,
-     texts_json TEXT NOT NULL,
-     app_version TEXT NOT NULL,
-     status TEXT NOT NULL DEFAULT 'active',      -- active | refresh
-     created_at INTEGER NOT NULL,
-     last_seen INTEGER NOT NULL,
-     refresh_since INTEGER,
-     change_due INTEGER NOT NULL DEFAULT 0,
-     refresh_due INTEGER NOT NULL DEFAULT 0,
-     last_change_push_at INTEGER,
-     push_failures INTEGER NOT NULL DEFAULT 0,
-     push_retry_at INTEGER
-   ) WITHOUT ROWID;
-   CREATE INDEX notify_subscriptions_feed ON notify_subscriptions(feed_id);
-   CREATE INDEX notify_subscriptions_token ON notify_subscriptions(push_token_sha256);
-   CREATE TABLE notify_stats (
-     hour INTEGER NOT NULL,                       -- floor(ms / 1 h)
-     kind TEXT NOT NULL,                          -- req_ok | req_err | push_ok | push_err
-     n INTEGER NOT NULL,
-     PRIMARY KEY (hour, kind)
-   ) WITHOUT ROWID;
-   CREATE TABLE notify_state (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;`,
-];
 
 export type NotifyOptions = {
   enabled: boolean;
@@ -101,119 +46,12 @@ export type NotifyOptions = {
   random: () => number;
 };
 
-type Feed = {
-  id: string;
-  name_sha256: string;
-  state: 'ok' | 'dead';
-  snapshot_json: string;
-  pending_json: string | null;
-  etag: string | null;
-  last_modified: string | null;
-  last_full_at: number | null;
-  poll_sub_id: string | null;
-  next_poll_at: number;
-  failures: number;
-};
-
-type Sub = {
-  id: string;
-  secret_sha256: string;
-  feed_id: string;
-  hash_enc: string;
-  hash_ok: number;
-  hash_failures: number;
-  valid_until: number | null;
-  diverged: number;
-  platform: 'ios' | 'android';
-  push_token_enc: string;
-  apns_env: 'production' | 'sandbox' | null;
-  bundle_id: string | null;
-  lang: string;
-  texts_json: string;
-  app_version: string;
-  status: 'active' | 'refresh';
-  refresh_due: number;
-  change_due: number;
-  push_failures: number;
-};
-
-export type Texts = { changedTitle: string; changedBody: string; refreshTitle: string; refreshBody: string };
-type Fields = {
-  platform: 'ios' | 'android';
-  pushToken: string;
-  apnsEnv: 'production' | 'sandbox' | null;
-  bundleId: string | null;
-  hash: string;
-  lang: string;
-  texts: Texts;
-  appVersion: string;
-};
-
 /** What a route answers: status and JSON body (null = no body). */
 export type ApiResult = { status: number; body: Record<string, unknown> | null };
-const fail = (status: number, error: string, extra: Record<string, unknown> = {}): ApiResult => ({ status, body: { error, ...extra } });
-
-// ---- Validation ---------------------------------------------------------------------------------
-
-const TEXT_KEYS = ['changedTitle', 'changedBody', 'refreshTitle', 'refreshBody'] as const;
-const CONTROL_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
-const LANG_RE = /^[A-Za-z]{2,3}(?:[-_][A-Za-z0-9]{1,8}){0,3}$/;
-const VERSION_RE = /^[0-9A-Za-z.+-]{1,32}$/;
-const BUNDLE_RE = /^[A-Za-z0-9.-]{1,155}$/;
-const APNS_TOKEN_RE = /^[0-9a-fA-F]{64,200}$/;
-const FCM_TOKEN_RE = /^[A-Za-z0-9_:.-]{32,1024}$/;
-export const ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
-export const SECRET_RE = /^[A-Za-z0-9_-]{43}$/;
-const REQUIRED = ['platform', 'pushToken', 'hash', 'lang', 'texts', 'appVersion'] as const;
-
-/** Each field present in `body` is checked; absent ones stay undefined. */
-function parseFields(body: unknown, hashRe: RegExp): { fields: Partial<Fields> } | { invalid: string } {
-  if (typeof body !== 'object' || body === null || Array.isArray(body)) return { invalid: 'body' };
-  const b = body as Record<string, unknown>;
-  const f: Partial<Fields> = {};
-  const str = (v: unknown, max: number) => typeof v === 'string' && v.length > 0 && v.length <= max;
-
-  if (b.platform !== undefined) {
-    if (b.platform !== 'ios' && b.platform !== 'android') return { invalid: 'platform' };
-    f.platform = b.platform;
-  }
-  if (b.pushToken !== undefined) {
-    if (!str(b.pushToken, 1024)) return { invalid: 'pushToken' };
-    f.pushToken = b.pushToken as string;
-  }
-  if (b.apnsEnv !== undefined && b.apnsEnv !== null) {
-    if (b.apnsEnv !== 'production' && b.apnsEnv !== 'sandbox') return { invalid: 'apnsEnv' };
-    f.apnsEnv = b.apnsEnv;
-  }
-  if (b.bundleId !== undefined && b.bundleId !== null) {
-    if (!str(b.bundleId, 155) || !BUNDLE_RE.test(b.bundleId as string)) return { invalid: 'bundleId' };
-    f.bundleId = b.bundleId as string;
-  }
-  if (b.hash !== undefined) {
-    if (!str(b.hash, 4096) || !hashRe.test(b.hash as string)) return { invalid: 'hash' };
-    f.hash = b.hash as string;
-  }
-  if (b.lang !== undefined) {
-    if (!str(b.lang, 35) || !LANG_RE.test(b.lang as string)) return { invalid: 'lang' };
-    f.lang = b.lang as string;
-  }
-  if (b.appVersion !== undefined) {
-    if (!str(b.appVersion, 32) || !VERSION_RE.test(b.appVersion as string)) return { invalid: 'appVersion' };
-    f.appVersion = b.appVersion as string;
-  }
-  if (b.texts !== undefined) {
-    const t = b.texts as Record<string, unknown>;
-    if (typeof t !== 'object' || t === null || Array.isArray(t)) return { invalid: 'texts' };
-    const texts = {} as Texts;
-    for (const k of TEXT_KEYS) {
-      const v = t[k];
-      if (typeof v !== 'string' || v.trim() === '' || [...v].length > 200 || CONTROL_RE.test(v)) return { invalid: `texts.${k}` };
-      texts[k] = v;
-    }
-    f.texts = texts;
-  }
-  return { fields: f };
-}
+const fail = (status: number, error: string, extra: Record<string, unknown> = {}): ApiResult => ({
+  status,
+  body: { error, ...extra },
+});
 
 // ---- Engine -------------------------------------------------------------------------------------
 
@@ -249,15 +87,24 @@ export class NotifyEngine {
   // ---- Small helpers ----------------------------------------------------------------------------
 
   private getState(key: string) {
-    return this.db.query<{ value: string }, [string]>('SELECT value FROM notify_state WHERE key = ?').get(key)?.value ?? null;
+    return (
+      this.db.query<{ value: string }, [string]>('SELECT value FROM notify_state WHERE key = ?').get(key)?.value ?? null
+    );
   }
   private setState(key: string, value: string | null) {
     if (value === null) this.db.query('DELETE FROM notify_state WHERE key = ?').run(key);
-    else this.db.query('INSERT INTO notify_state (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(key, value);
+    else
+      this.db
+        .query(
+          'INSERT INTO notify_state (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
+        )
+        .run(key, value);
   }
   private bump(kind: 'req_ok' | 'req_err' | 'push_ok' | 'push_err') {
     this.db
-      .query('INSERT INTO notify_stats (hour, kind, n) VALUES (?, ?, 1) ON CONFLICT(hour, kind) DO UPDATE SET n = n + 1')
+      .query(
+        'INSERT INTO notify_stats (hour, kind, n) VALUES (?, ?, 1) ON CONFLICT(hour, kind) DO UPDATE SET n = n + 1',
+      )
       .run(Math.floor(this.o.now() / HOUR), kind);
   }
   private getFeed(id: string) {
@@ -370,25 +217,32 @@ export class NotifyEngine {
         .run(feedId);
       return;
     }
-    this.db.query("UPDATE notify_feeds SET state = 'dead', poll_sub_id = NULL, pending_json = NULL WHERE id = ?").run(feedId);
+    this.db
+      .query("UPDATE notify_feeds SET state = 'dead', poll_sub_id = NULL, pending_json = NULL WHERE id = ?")
+      .run(feedId);
     const { changes } = this.db
       .query(
         `UPDATE notify_subscriptions SET status = 'refresh', refresh_since = ?, refresh_due = ?, change_due = 0
          WHERE feed_id = ? AND status = 'active'`,
       )
       .run(now, pushOnRefresh ? 1 : 0, feedId);
-    if (changes) console.log(`[notify] feed ${feedId}: no usable hash left, ${changes} subscription(s) waiting for a new one`);
+    if (changes)
+      console.log(`[notify] feed ${feedId}: no usable hash left, ${changes} subscription(s) waiting for a new one`);
   }
 
   /** Deletes a feed left without subscriptions; forgets a poll hash whose subscription is gone. */
   private tidyFeed(feedId: string) {
-    const n = this.db.query<{ n: number }, [string]>('SELECT COUNT(*) AS n FROM notify_subscriptions WHERE feed_id = ?').get(feedId)!.n;
+    const n = this.db
+      .query<{ n: number }, [string]>('SELECT COUNT(*) AS n FROM notify_subscriptions WHERE feed_id = ?')
+      .get(feedId)!.n;
     if (n === 0) {
       this.db.query('DELETE FROM notify_feeds WHERE id = ?').run(feedId);
       return;
     }
     this.db
-      .query('UPDATE notify_feeds SET poll_sub_id = NULL WHERE id = ? AND poll_sub_id NOT IN (SELECT id FROM notify_subscriptions)')
+      .query(
+        'UPDATE notify_feeds SET poll_sub_id = NULL WHERE id = ? AND poll_sub_id NOT IN (SELECT id FROM notify_subscriptions)',
+      )
       .run(feedId);
   }
 
@@ -419,16 +273,6 @@ export class NotifyEngine {
 
   // ---- Public API -------------------------------------------------------------------------------
 
-  private complete(f: Partial<Fields>): { fields: Fields } | { invalid: string } {
-    const platform = f.platform!;
-    const token = f.pushToken!;
-    if (!(platform === 'ios' ? APNS_TOKEN_RE : FCM_TOKEN_RE).test(token)) return { invalid: 'pushToken' };
-    if (platform === 'android') return { fields: { ...(f as Fields), apnsEnv: null, bundleId: null } };
-    const bundleId = f.bundleId ?? this.o.iosBundleIds[0] ?? null;
-    if (bundleId && !this.o.iosBundleIds.includes(bundleId)) return { invalid: 'bundleId' };
-    return { fields: { ...(f as Fields), apnsEnv: f.apnsEnv ?? 'production', bundleId } };
-  }
-
   private countSubs() {
     return this.db.query<{ n: number }, []>('SELECT COUNT(*) AS n FROM notify_subscriptions').get()!.n;
   }
@@ -440,7 +284,7 @@ export class NotifyEngine {
     if (missing) return fail(400, 'invalid', { field: missing });
     // Before the platform-specific checks: an unconfigured platform isn't the app's mistake.
     if (!this.sender(parsed.fields.platform!)) return fail(422, 'platform');
-    const done = this.complete(parsed.fields);
+    const done = completeFields(parsed.fields, this.o.iosBundleIds);
     if ('invalid' in done) return fail(400, 'invalid', { field: done.invalid });
     const f = done.fields;
     if (this.countSubs() >= this.o.maxSubscriptions) return fail(503, 'full');
@@ -453,9 +297,11 @@ export class NotifyEngine {
     const id = randomUUID();
     const secret = randomBytes(32).toString('base64url');
     const tokenSha = sha256hex(`${f.platform}:${f.pushToken}`);
-    const status = this.db.transaction(() => {
+    const status = transaction(this.db, () => {
       // One subscription per device: a new one replaces the old.
-      for (const old of this.db.query<{ id: string }, [string]>('SELECT id FROM notify_subscriptions WHERE push_token_sha256 = ?').all(tokenSha)) {
+      for (const old of this.db
+        .query<{ id: string }, [string]>('SELECT id FROM notify_subscriptions WHERE push_token_sha256 = ?')
+        .all(tokenSha)) {
         this.deleteSub(old.id);
       }
       const feedId = this.findOrCreateFeed(nameDigest(cal.name!), toSnapshot(cal.events, now), now);
@@ -466,13 +312,27 @@ export class NotifyEngine {
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)`,
         )
         .run(
-          id, sha256hex(secret), feedId, this.enc(f.hash, id, 'hash'), cal.validUntil, now, f.platform,
-          this.enc(f.pushToken, id, 'token'), tokenSha, f.apnsEnv, f.bundleId, f.lang, JSON.stringify(f.texts), f.appVersion, now, now,
+          id,
+          sha256hex(secret),
+          feedId,
+          this.enc(f.hash, id, 'hash'),
+          cal.validUntil,
+          now,
+          f.platform,
+          this.enc(f.pushToken, id, 'token'),
+          tokenSha,
+          f.apnsEnv,
+          f.bundleId,
+          f.lang,
+          JSON.stringify(f.texts),
+          f.appVersion,
+          now,
+          now,
         );
       // An already expired hash with nothing to fall back on: 'refresh' right away (no push, the app knows).
       this.updateFeedHealth(feedId, false);
       return this.getSub(id)!.status;
-    })();
+    });
     console.log(`[notify] subscription ${id} created (${f.platform})`);
     return { status: 201, body: { id, secret, status } };
   }
@@ -481,7 +341,8 @@ export class NotifyEngine {
   private authorize(id: string, secret: string | null): { sub: Sub } | { error: ApiResult } {
     const sub = ID_RE.test(id) ? this.getSub(id) : null;
     if (!sub) return { error: fail(404, 'not_found') };
-    if (!secret || !SECRET_RE.test(secret) || !secretMatches(secret, sub.secret_sha256)) return { error: fail(401, 'unauthorized') };
+    if (!secret || !SECRET_RE.test(secret) || !secretMatches(secret, sub.secret_sha256))
+      return { error: fail(401, 'unauthorized') };
     return { sub };
   }
 
@@ -504,7 +365,7 @@ export class NotifyEngine {
     const platformChanged = p.platform !== undefined && p.platform !== sub.platform;
     const merged: Partial<Fields> = {
       platform: p.platform ?? sub.platform,
-      pushToken: p.pushToken ?? (platformChanged ? undefined : currentToken ?? undefined),
+      pushToken: p.pushToken ?? (platformChanged ? undefined : (currentToken ?? undefined)),
       apnsEnv: p.apnsEnv ?? (platformChanged ? null : sub.apns_env),
       bundleId: p.bundleId ?? (platformChanged ? null : sub.bundle_id),
       lang: p.lang ?? sub.lang,
@@ -513,7 +374,7 @@ export class NotifyEngine {
     };
     if (merged.pushToken === undefined) return fail(400, 'invalid', { field: 'pushToken' });
     if (!this.sender(merged.platform!)) return fail(422, 'platform');
-    const done = this.complete(merged);
+    const done = completeFields(merged, this.o.iosBundleIds);
     if ('invalid' in done) return fail(400, 'invalid', { field: done.invalid });
     const f = done.fields;
 
@@ -528,11 +389,13 @@ export class NotifyEngine {
     }
 
     const now = this.o.now();
-    const status = this.db.transaction(() => {
+    const status = transaction(this.db, () => {
       if (!this.getSub(id)) return null; // deleted while we were fetching
       const tokenSha = sha256hex(`${f.platform}:${f.pushToken}`);
       for (const other of this.db
-        .query<{ id: string }, [string, string]>('SELECT id FROM notify_subscriptions WHERE push_token_sha256 = ? AND id != ?')
+        .query<{ id: string }, [string, string]>(
+          'SELECT id FROM notify_subscriptions WHERE push_token_sha256 = ? AND id != ?',
+        )
         .all(tokenSha, id)) {
         this.deleteSub(other.id);
       }
@@ -541,10 +404,21 @@ export class NotifyEngine {
           `UPDATE notify_subscriptions SET platform = ?, push_token_enc = ?, push_token_sha256 = ?, apns_env = ?, bundle_id = ?,
              lang = ?, texts_json = ?, app_version = ?, last_seen = ? WHERE id = ?`,
         )
-        .run(f.platform, this.enc(f.pushToken, id, 'token'), tokenSha, f.apnsEnv, f.bundleId, f.lang, JSON.stringify(f.texts), f.appVersion, now, id);
+        .run(
+          f.platform,
+          this.enc(f.pushToken, id, 'token'),
+          tokenSha,
+          f.apnsEnv,
+          f.bundleId,
+          f.lang,
+          JSON.stringify(f.texts),
+          f.appVersion,
+          now,
+          id,
+        );
       if (cal && p.hash) this.assignHash(id, p.hash, cal, now);
       return this.getSub(id)!.status;
-    })();
+    });
     if (!status) return fail(404, 'not_found');
     return { status: 200, body: { status } };
   }
@@ -573,7 +447,7 @@ export class NotifyEngine {
   remove(id: string, secret: string | null): ApiResult {
     const auth = this.authorize(id, secret);
     if ('error' in auth) return auth.error;
-    this.db.transaction(() => this.deleteSub(id))();
+    transaction(this.db, () => this.deleteSub(id));
     console.log(`[notify] subscription ${id} deleted (by the app)`);
     return { status: 204, body: null };
   }
@@ -595,7 +469,9 @@ export class NotifyEngine {
       }
       if (sub.id !== feed.poll_sub_id) {
         // Validators belong to the other hash's URL.
-        this.db.query('UPDATE notify_feeds SET poll_sub_id = ?, etag = NULL, last_modified = NULL WHERE id = ?').run(sub.id, feedId);
+        this.db
+          .query('UPDATE notify_feeds SET poll_sub_id = ?, etag = NULL, last_modified = NULL WHERE id = ?')
+          .run(sub.id, feedId);
         feed = this.getFeed(feedId)!;
       }
       let hash: string;
@@ -607,7 +483,10 @@ export class NotifyEngine {
       }
       // Conditional requests, but a full download at least once a day so the reference stays whole.
       const conditional = feed.last_full_at !== null && now - feed.last_full_at < DAY;
-      const r = await this.upstream.fetchFeed(hash, conditional ? { etag: feed.etag, lastModified: feed.last_modified } : {});
+      const r = await this.upstream.fetchFeed(
+        hash,
+        conditional ? { etag: feed.etag, lastModified: feed.last_modified } : {},
+      );
       const t = this.o.now();
       feed = this.getFeed(feedId);
       if (!feed || feed.state !== 'ok' || !this.getSub(sub.id)) return; // changed while we were waiting
@@ -616,7 +495,7 @@ export class NotifyEngine {
       if (r.kind === 'not-modified') return this.onNotModified(feed, t);
       const cal = r.kind === 'ok' ? parseIcs(r.text, this.o.timeZone) : null;
       if (r.kind === 'gone' || !cal) return this.hashFailed(feed, sub, t, r.kind === 'gone' ? r.status : 200);
-      this.db.transaction(() => this.onContent(feed!, sub.id, cal, r.kind === 'ok' ? r : null, t))();
+      transaction(this.db, () => this.onContent(feed, sub.id, cal, r.kind === 'ok' ? r : null, t));
     } finally {
       this.inFlight.delete(feedId);
     }
@@ -632,9 +511,11 @@ export class NotifyEngine {
 
   /** 404 / not an ICS: strike against this hash (dead after 3), then try another hash of the feed. */
   private hashFailed(feed: Feed, sub: Sub, now: number, status: number) {
-    this.db.transaction(() => {
+    transaction(this.db, () => {
       const strikes = sub.hash_failures + 1;
-      this.db.query('UPDATE notify_subscriptions SET hash_failures = ?, hash_ok = ? WHERE id = ?').run(strikes, strikes >= 3 ? 0 : 1, sub.id);
+      this.db
+        .query('UPDATE notify_subscriptions SET hash_failures = ?, hash_ok = ? WHERE id = ?')
+        .run(strikes, strikes >= 3 ? 0 : 1, sub.id);
       const other = this.pickPollSub(feed.id, now, null, sub.id);
       if (other) {
         this.db
@@ -646,8 +527,10 @@ export class NotifyEngine {
         this.feedFailed(feed, now, status);
         if (strikes >= 3) this.updateFeedHealth(feed.id, true);
       }
-    })();
-    console.warn(`[notify] feed ${feed.id}: hash of subscription ${sub.id} failed (${status}), strike ${sub.hash_failures + 1}`);
+    });
+    console.warn(
+      `[notify] feed ${feed.id}: hash of subscription ${sub.id} failed (${status}), strike ${sub.hash_failures + 1}`,
+    );
   }
 
   private pollDone(feedId: string, now: number) {
@@ -659,20 +542,28 @@ export class NotifyEngine {
 
   /** 304: same content as the last download, so a pending state is seen a second time. */
   private onNotModified(feed: Feed, now: number) {
-    this.db.transaction(() => {
+    transaction(this.db, () => {
       if (feed.pending_json) {
-        this.db.query('UPDATE notify_feeds SET snapshot_json = pending_json, pending_json = NULL WHERE id = ?').run(feed.id);
+        this.db
+          .query('UPDATE notify_feeds SET snapshot_json = pending_json, pending_json = NULL WHERE id = ?')
+          .run(feed.id);
         this.markChange(feed.id);
       }
       this.pollDone(feed.id, now);
-    })();
+    });
   }
 
   /**
    * Debounce: a state that differs from the reference is only confirmed (notified, and becomes the
    * reference) when the next poll sees it again, identical.
    */
-  private onContent(feed: Feed, subId: string, cal: Calendar, res: { etag: string | null; lastModified: string | null } | null, now: number) {
+  private onContent(
+    feed: Feed,
+    subId: string,
+    cal: Calendar,
+    res: { etag: string | null; lastModified: string | null } | null,
+    now: number,
+  ) {
     this.db
       .query('UPDATE notify_subscriptions SET valid_until = ?, hash_failures = 0, hash_checked_at = ? WHERE id = ?')
       .run(cal.validUntil, now, subId);
@@ -690,7 +581,9 @@ export class NotifyEngine {
       next = JSON.stringify(snap);
     }
     this.db
-      .query('UPDATE notify_feeds SET snapshot_json = ?, pending_json = ?, etag = ?, last_modified = ?, last_full_at = ? WHERE id = ?')
+      .query(
+        'UPDATE notify_feeds SET snapshot_json = ?, pending_json = ?, etag = ?, last_modified = ?, last_full_at = ? WHERE id = ?',
+      )
       .run(reference, next, res?.etag ?? null, res?.lastModified ?? null, now, feed.id);
     this.pollDone(feed.id, now);
     if (cal.validUntil !== null && cal.validUntil <= now) this.updateFeedHealth(feed.id, true);
@@ -725,7 +618,7 @@ export class NotifyEngine {
         return;
       }
       const cal = r.kind === 'ok' ? parseIcs(r.text, this.o.timeZone) : null;
-      this.db.transaction(() => {
+      transaction(this.db, () => {
         if (!cal) {
           const strikes = sub.hash_failures + 1;
           this.db
@@ -733,21 +626,29 @@ export class NotifyEngine {
             .run(strikes, strikes >= 3 ? 0 : 1, retrySoon, subId);
           return;
         }
-        this.db.query('UPDATE notify_subscriptions SET valid_until = ?, hash_failures = 0 WHERE id = ?').run(cal.validUntil, subId);
+        this.db
+          .query('UPDATE notify_subscriptions SET valid_until = ?, hash_failures = 0 WHERE id = ?')
+          .run(cal.validUntil, subId);
         const snap = toSnapshot(cal.events, now);
         const nameSha = cal.name ? nameDigest(cal.name) : '';
         if (nameSha === feed.name_sha256 && this.matchesFeed(feed, snap, now)) {
-          this.db.query('UPDATE notify_subscriptions SET diverged = 0, hash_checked_at = ? WHERE id = ?').run(now, subId);
+          this.db
+            .query('UPDATE notify_subscriptions SET diverged = 0, hash_checked_at = ? WHERE id = ?')
+            .run(now, subId);
         } else if (sub.diverged + 1 >= 2 && cal.name) {
           const target = this.findOrCreateFeed(nameSha, snap, now, feed.id);
-          this.db.query('UPDATE notify_subscriptions SET feed_id = ?, diverged = 0, hash_checked_at = ? WHERE id = ?').run(target, now, subId);
+          this.db
+            .query('UPDATE notify_subscriptions SET feed_id = ?, diverged = 0, hash_checked_at = ? WHERE id = ?')
+            .run(target, now, subId);
           this.tidyFeed(feed.id);
           this.updateFeedHealth(target, false);
           console.log(`[notify] subscription ${subId} split from feed ${feed.id} to ${target} (content diverged)`);
         } else {
-          this.db.query('UPDATE notify_subscriptions SET diverged = ?, hash_checked_at = ? WHERE id = ?').run(sub.diverged + 1, retrySoon, subId);
+          this.db
+            .query('UPDATE notify_subscriptions SET diverged = ?, hash_checked_at = ? WHERE id = ?')
+            .run(sub.diverged + 1, retrySoon, subId);
         }
-      })();
+      });
       if (this.getFeed(feed.id)) this.updateFeedHealth(feed.id, true);
     } finally {
       this.inFlight.delete(key);
@@ -778,7 +679,12 @@ export class NotifyEngine {
   private async pushOne(sub: Sub) {
     const refresh = sub.refresh_due === 1 && sub.status === 'refresh';
     const change = !refresh && sub.change_due === 1 && sub.status === 'active';
-    const clear = () => this.db.query('UPDATE notify_subscriptions SET refresh_due = 0, change_due = 0, push_failures = 0, push_retry_at = NULL WHERE id = ?').run(sub.id);
+    const clear = () =>
+      this.db
+        .query(
+          'UPDATE notify_subscriptions SET refresh_due = 0, change_due = 0, push_failures = 0, push_retry_at = NULL WHERE id = ?',
+        )
+        .run(sub.id);
     const sender = this.sender(sub.platform);
     if ((!refresh && !change) || !sender) return clear();
 
@@ -791,10 +697,15 @@ export class NotifyEngine {
       const token = this.dec(sub.push_token_enc, sub.id, 'token');
       target =
         sub.platform === 'ios'
-          ? { platform: 'ios', token, apnsEnv: sub.apns_env ?? 'production', bundleId: sub.bundle_id ?? this.o.iosBundleIds[0]! }
+          ? {
+              platform: 'ios',
+              token,
+              apnsEnv: sub.apns_env ?? 'production',
+              bundleId: sub.bundle_id ?? this.o.iosBundleIds[0]!,
+            }
           : { platform: 'android', token };
     } catch {
-      this.db.transaction(() => this.deleteSub(sub.id))();
+      transaction(this.db, () => this.deleteSub(sub.id));
       return;
     }
 
@@ -817,7 +728,7 @@ export class NotifyEngine {
     }
     this.bump('push_err');
     if (result === 'dead') {
-      this.db.transaction(() => this.deleteSub(sub.id))();
+      transaction(this.db, () => this.deleteSub(sub.id));
       console.log(`[notify] subscription ${sub.id} deleted: push token no longer valid`);
       return;
     }
@@ -841,7 +752,9 @@ export class NotifyEngine {
       const now = this.o.now();
       if (!this.pauseState().paused) {
         const feeds = this.db
-          .query<{ id: string }, [number]>("SELECT id FROM notify_feeds WHERE state = 'ok' AND next_poll_at <= ? ORDER BY next_poll_at LIMIT 100")
+          .query<{ id: string }, [number]>(
+            "SELECT id FROM notify_feeds WHERE state = 'ok' AND next_poll_at <= ? ORDER BY next_poll_at LIMIT 100",
+          )
           .all(now);
         const rechecks = this.db
           .query<{ id: string }, [number]>(
@@ -873,11 +786,15 @@ export class NotifyEngine {
         "SELECT id FROM notify_subscriptions WHERE last_seen < ? OR (status = 'refresh' AND refresh_since < ?)",
       )
       .all(now - 60 * DAY, now - 30 * DAY);
-    this.db.transaction(() => {
+    transaction(this.db, () => {
       for (const s of stale) this.deleteSub(s.id);
-      this.db.query('DELETE FROM notify_feeds WHERE NOT EXISTS (SELECT 1 FROM notify_subscriptions s WHERE s.feed_id = notify_feeds.id)').run();
+      this.db
+        .query(
+          'DELETE FROM notify_feeds WHERE NOT EXISTS (SELECT 1 FROM notify_subscriptions s WHERE s.feed_id = notify_feeds.id)',
+        )
+        .run();
       this.db.query('DELETE FROM notify_stats WHERE hour < ?').run(Math.floor(now / HOUR) - 24 * 8);
-    })();
+    });
     if (stale.length) console.log(`[notify] deleted ${stale.length} expired subscription(s)`);
   }
 
@@ -885,9 +802,12 @@ export class NotifyEngine {
     if (!this.enabled || this.timer) return;
     // After downtime, spread overdue feeds over one interval instead of polling them all at once.
     const now = this.o.now();
-    const overdue = this.db.query<{ id: string }, [number]>('SELECT id FROM notify_feeds WHERE next_poll_at < ?').all(now);
+    const overdue = this.db
+      .query<{ id: string }, [number]>('SELECT id FROM notify_feeds WHERE next_poll_at < ?')
+      .all(now);
     const reschedule = this.db.query('UPDATE notify_feeds SET next_poll_at = ? WHERE id = ?');
-    for (const f of overdue) reschedule.run(now + Math.round(this.o.random() * pollInterval(now, this.o.timeZone)), f.id);
+    for (const f of overdue)
+      reschedule.run(now + Math.round(this.o.random() * pollInterval(now, this.o.timeZone)), f.id);
     this.timer = setInterval(() => void this.tick(), intervalMs);
     this.timer.unref?.();
     console.log(`[notify] polling on (${overdue.length} overdue feed(s) spread out)`);
@@ -905,12 +825,19 @@ export class NotifyEngine {
   summary() {
     const now = this.o.now();
     const subs = this.db
-      .query<{ platform: string; status: string; n: number }, []>('SELECT platform, status, COUNT(*) AS n FROM notify_subscriptions GROUP BY platform, status')
+      .query<{ platform: string; status: string; n: number }, []>(
+        'SELECT platform, status, COUNT(*) AS n FROM notify_subscriptions GROUP BY platform, status',
+      )
       .all();
-    const count = (platform: string, status: string) => subs.find((r) => r.platform === platform && r.status === status)?.n ?? 0;
-    const feeds = this.db.query<{ state: string; n: number }, []>('SELECT state, COUNT(*) AS n FROM notify_feeds GROUP BY state').all();
+    const count = (platform: string, status: string) =>
+      subs.find((r) => r.platform === platform && r.status === status)?.n ?? 0;
+    const feeds = this.db
+      .query<{ state: string; n: number }, []>('SELECT state, COUNT(*) AS n FROM notify_feeds GROUP BY state')
+      .all();
     const stats = this.db
-      .query<{ kind: string; n: number }, [number]>('SELECT kind, SUM(n) AS n FROM notify_stats WHERE hour > ? GROUP BY kind')
+      .query<{ kind: string; n: number }, [number]>(
+        'SELECT kind, SUM(n) AS n FROM notify_stats WHERE hour > ? GROUP BY kind',
+      )
       .all(Math.floor(now / HOUR) - 24);
     const stat = (k: string) => stats.find((s) => s.kind === k)?.n ?? 0;
     const reqTotal = stat('req_ok') + stat('req_err');

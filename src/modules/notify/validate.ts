@@ -1,0 +1,87 @@
+// Validation of the public API's input (POST / PUT /v1/notify/subscriptions): lengths, formats,
+// allow-lists. Nothing here touches the database or the network.
+
+export type Texts = { changedTitle: string; changedBody: string; refreshTitle: string; refreshBody: string };
+export type Fields = {
+  platform: 'ios' | 'android';
+  pushToken: string;
+  apnsEnv: 'production' | 'sandbox' | null;
+  bundleId: string | null;
+  hash: string;
+  lang: string;
+  texts: Texts;
+  appVersion: string;
+};
+
+const TEXT_KEYS = ['changedTitle', 'changedBody', 'refreshTitle', 'refreshBody'] as const;
+// eslint-disable-next-line no-control-regex -- rejecting control characters is the point
+const CONTROL_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
+const LANG_RE = /^[A-Za-z]{2,3}(?:[-_][A-Za-z0-9]{1,8}){0,3}$/;
+const VERSION_RE = /^[0-9A-Za-z.+-]{1,32}$/;
+const BUNDLE_RE = /^[A-Za-z0-9.-]{1,155}$/;
+const APNS_TOKEN_RE = /^[0-9a-fA-F]{64,200}$/;
+const FCM_TOKEN_RE = /^[A-Za-z0-9_:.-]{32,1024}$/;
+export const ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+export const SECRET_RE = /^[A-Za-z0-9_-]{43}$/;
+export const REQUIRED = ['platform', 'pushToken', 'hash', 'lang', 'texts', 'appVersion'] as const;
+
+/** Each field present in `body` is checked; absent ones stay undefined. */
+export function parseFields(body: unknown, hashRe: RegExp): { fields: Partial<Fields> } | { invalid: string } {
+  if (typeof body !== 'object' || body === null || Array.isArray(body)) return { invalid: 'body' };
+  const b = body as Record<string, unknown>;
+  const f: Partial<Fields> = {};
+  const str = (v: unknown, max: number) => typeof v === 'string' && v.length > 0 && v.length <= max;
+
+  if (b.platform !== undefined) {
+    if (b.platform !== 'ios' && b.platform !== 'android') return { invalid: 'platform' };
+    f.platform = b.platform;
+  }
+  if (b.pushToken !== undefined) {
+    if (!str(b.pushToken, 1024)) return { invalid: 'pushToken' };
+    f.pushToken = b.pushToken as string;
+  }
+  if (b.apnsEnv !== undefined && b.apnsEnv !== null) {
+    if (b.apnsEnv !== 'production' && b.apnsEnv !== 'sandbox') return { invalid: 'apnsEnv' };
+    f.apnsEnv = b.apnsEnv;
+  }
+  if (b.bundleId !== undefined && b.bundleId !== null) {
+    if (!str(b.bundleId, 155) || !BUNDLE_RE.test(b.bundleId as string)) return { invalid: 'bundleId' };
+    f.bundleId = b.bundleId as string;
+  }
+  if (b.hash !== undefined) {
+    if (!str(b.hash, 4096) || !hashRe.test(b.hash as string)) return { invalid: 'hash' };
+    f.hash = b.hash as string;
+  }
+  if (b.lang !== undefined) {
+    if (!str(b.lang, 35) || !LANG_RE.test(b.lang as string)) return { invalid: 'lang' };
+    f.lang = b.lang as string;
+  }
+  if (b.appVersion !== undefined) {
+    if (!str(b.appVersion, 32) || !VERSION_RE.test(b.appVersion as string)) return { invalid: 'appVersion' };
+    f.appVersion = b.appVersion as string;
+  }
+  if (b.texts !== undefined) {
+    const t = b.texts as Record<string, unknown>;
+    if (typeof t !== 'object' || t === null || Array.isArray(t)) return { invalid: 'texts' };
+    const texts = {} as Texts;
+    for (const k of TEXT_KEYS) {
+      const v = t[k];
+      if (typeof v !== 'string' || v.trim() === '' || [...v].length > 200 || CONTROL_RE.test(v))
+        return { invalid: `texts.${k}` };
+      texts[k] = v;
+    }
+    f.texts = texts;
+  }
+  return { fields: f };
+}
+
+/** Platform-specific checks and defaults, once every required field is there. */
+export function completeFields(f: Partial<Fields>, iosBundleIds: string[]): { fields: Fields } | { invalid: string } {
+  const platform = f.platform!;
+  const token = f.pushToken!;
+  if (!(platform === 'ios' ? APNS_TOKEN_RE : FCM_TOKEN_RE).test(token)) return { invalid: 'pushToken' };
+  if (platform === 'android') return { fields: { ...(f as Fields), apnsEnv: null, bundleId: null } };
+  const bundleId = f.bundleId ?? iosBundleIds[0] ?? null;
+  if (bundleId && !iosBundleIds.includes(bundleId)) return { invalid: 'bundleId' };
+  return { fields: { ...(f as Fields), apnsEnv: f.apnsEnv ?? 'production', bundleId } };
+}

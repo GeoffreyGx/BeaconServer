@@ -32,13 +32,19 @@ import { createMiddleware } from 'hono/factory';
 import type { Config } from '../../config';
 import { rateLimit } from '../../lib/rateLimit';
 import type { Env, Module, ModuleContext } from '../../module';
-import { FEED_BASE_URL, MIGRATIONS, NotifyEngine, type ApiResult, type NotifyOptions } from './engine';
+import { FEED_BASE_URL, NotifyEngine, type ApiResult, type NotifyOptions } from './engine';
+import { MIGRATIONS } from './schema';
 import { Apns, Fcm, readServiceAccount, type PushSender } from './push';
 import { HOUR } from './time';
 
+const errorMessage = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
 function serverVersion() {
   try {
-    return String(JSON.parse(readFileSync(new URL('../../../package.json', import.meta.url), 'utf8')).version ?? '1');
+    const pkg = JSON.parse(readFileSync(new URL('../../../package.json', import.meta.url), 'utf8')) as {
+      version?: unknown;
+    };
+    return typeof pkg.version === 'string' ? pkg.version : '1';
   } catch {
     return '1';
   }
@@ -52,14 +58,14 @@ function sendersFromConfig(n: Config['notify']): { apns: PushSender | null; fcm:
     try {
       apns = new Apns({ keyPem: readFileSync(n.apnsKeyP8, 'utf8'), keyId: n.apnsKeyId, teamId: n.apnsTeamId });
     } catch (e) {
-      console.error(`[notify] APNs disabled: ${e instanceof Error ? e.message : e}`);
+      console.error(`[notify] APNs disabled: ${errorMessage(e)}`);
     }
   }
   if (n.fcmServiceAccount) {
     try {
       fcm = new Fcm({ serviceAccount: readServiceAccount(n.fcmServiceAccount) });
     } catch (e) {
-      console.error(`[notify] FCM disabled: ${e instanceof Error ? e.message : e}`);
+      console.error(`[notify] FCM disabled: ${errorMessage(e)}`);
     }
   }
   return { apns, fcm };
@@ -69,7 +75,8 @@ export type NotifyModuleOptions = Partial<NotifyOptions> & { timers?: boolean };
 export type NotifyModule = Module & { engine(ctx: ModuleContext): NotifyEngine };
 
 const bearer = (c: Context) => /^Bearer\s+(\S+)$/i.exec(c.req.header('authorization') ?? '')?.[1] ?? null;
-const reply = (c: Context, r: ApiResult) => (r.body === null ? c.body(null, r.status as 204) : c.json(r.body, r.status as 200));
+const reply = (c: Context, r: ApiResult) =>
+  r.body === null ? c.body(null, r.status as 204) : c.json(r.body, r.status as 200);
 
 export function notifyModule(overrides: NotifyModuleOptions = {}): NotifyModule {
   let engine: NotifyEngine | null = null;
@@ -77,7 +84,8 @@ export function notifyModule(overrides: NotifyModuleOptions = {}): NotifyModule 
     if (engine) return engine;
     const n = config.notify;
     const enabled = overrides.enabled ?? n.enabled;
-    const senders = 'apns' in overrides || 'fcm' in overrides || !enabled ? { apns: null, fcm: null } : sendersFromConfig(n);
+    const senders =
+      'apns' in overrides || 'fcm' in overrides || !enabled ? { apns: null, fcm: null } : sendersFromConfig(n);
     if (senders.apns && !(overrides.iosBundleIds ?? n.iosBundleIds).length) {
       console.warn('[notify] APNs key set but NOTIFY_IOS_BUNDLE_IDS is empty: iOS subscriptions are refused');
     }
@@ -110,6 +118,10 @@ export function notifyModule(overrides: NotifyModuleOptions = {}): NotifyModule 
       if (overrides.timers !== false) get(ctx).start();
     },
 
+    stop() {
+      engine?.stop();
+    },
+
     public(app, ctx) {
       const e = get(ctx);
       const disabled = createMiddleware<Env>(async (c, next) => {
@@ -118,10 +130,15 @@ export function notifyModule(overrides: NotifyModuleOptions = {}): NotifyModule 
       });
       const createLimit = rateLimit({ limit: 5, windowMs: HOUR });
       const manageLimit = rateLimit({ limit: 60, windowMs: HOUR });
-      const limitBody = bodyLimit({ maxSize: 16 * 1024, onError: (c) => c.json({ error: 'invalid', field: 'body' }, 413) });
+      const limitBody = bodyLimit({
+        maxSize: 16 * 1024,
+        onError: (c) => c.json({ error: 'invalid', field: 'body' }, 413),
+      });
       const json = (c: Context) => c.req.json().catch(() => null);
 
-      app.post('/subscriptions', disabled, createLimit, limitBody, async (c) => reply(c, await e.subscribe(await json(c))));
+      app.post('/subscriptions', disabled, createLimit, limitBody, async (c) =>
+        reply(c, await e.subscribe(await json(c))),
+      );
       app.put('/subscriptions/:id', disabled, manageLimit, limitBody, async (c) =>
         reply(c, await e.update(c.req.param('id'), bearer(c), await json(c))),
       );

@@ -17,10 +17,19 @@ export function createAuth(config: Config) {
   const secretFile = join(config.dataDir, 'session-secret');
   if (!existsSync(secretFile)) writeFileSync(secretFile, randomBytes(32).toString('hex'), { mode: 0o600 });
   // Mixing in the password invalidates existing sessions when it changes.
-  const key = createHash('sha256').update(readFileSync(secretFile, 'utf8').trim()).update('\0').update(config.adminPassword).digest();
+  const key = createHash('sha256')
+    .update(readFileSync(secretFile, 'utf8').trim())
+    .update('\0')
+    .update(config.adminPassword)
+    .digest();
 
   const sign = (payload: string) => createHmac('sha256', key).update(payload).digest('base64url');
   const sha = (s: string) => createHash('sha256').update(s).digest();
+  // HTTPS if the public URL says so, or the request came over it (as told by our own proxy).
+  const isHttps = (c: Context) =>
+    config.publicUrl.startsWith('https:') ||
+    new URL(c.req.url).protocol === 'https:' ||
+    (config.trustProxy > 0 && /(^|,)\s*https\s*$/i.test(c.req.header('x-forwarded-proto') ?? ''));
 
   return {
     checkPassword: (password: string) => timingSafeEqual(sha(password), sha(config.adminPassword)),
@@ -31,7 +40,7 @@ export function createAuth(config: Config) {
       setCookie(c, COOKIE, `${payload}.${sign(payload)}`, {
         httpOnly: true,
         sameSite: 'Strict',
-        secure: new URL(c.req.url).protocol === 'https:' || c.req.header('x-forwarded-proto') === 'https',
+        secure: isHttps(c),
         path: '/admin',
         maxAge: SESSION_MS / 1000,
       });

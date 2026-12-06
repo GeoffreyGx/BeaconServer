@@ -17,6 +17,9 @@
 //   DELETE /admin/api/legal/:doc/versions/:version   → remove an uploaded-by-mistake version
 import { createHash } from 'node:crypto';
 import type { Context } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
+import { transaction } from '../../db';
+import { etagMatches, SANDBOX_CSP } from '../../lib/http';
 import { escapeHtml, renderMarkdown, renderText } from '../../lib/markdown';
 import { rateLimit } from '../../lib/rateLimit';
 import type { Module } from '../../module';
@@ -33,13 +36,10 @@ const TYPES: Record<string, string> = {
   'application/pdf': 'application/pdf',
 };
 /** Normalizes an upload's Content-Type to an allowed one, or null. */
-export const legalContentType = (header: string | undefined) => TYPES[(header ?? '').split(';')[0]!.trim().toLowerCase()] ?? null;
+export const legalContentType = (header: string | undefined) =>
+  TYPES[(header ?? '').split(';')[0]!.trim().toLowerCase()] ?? null;
 
-// Served documents can't run scripts or reach the dashboard's origin, even if an HTML upload tries.
-const SANDBOX_CSP = "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src https: data:";
-
-const FORMATS = ['raw', 'html'] as const;
-type Format = (typeof FORMATS)[number];
+const FORMATS: readonly string[] = ['raw', 'html'];
 const TITLES: Record<Doc, string> = { privacy: 'Privacy policy', terms: 'Terms of use' };
 
 const PAGE_CSS = `
@@ -81,9 +81,15 @@ export function legalModule(): Module {
     ],
 
     public(app, { db, config }) {
-      const latest = db.query<Row, [string]>(`SELECT ${COLS} FROM legal_versions WHERE doc = ? ORDER BY version DESC LIMIT 1`);
-      const one = db.query<Row & { body: Uint8Array }, [string, number]>(`SELECT ${COLS}, body FROM legal_versions WHERE doc = ? AND version = ?`);
-      const bodyOf = db.query<{ body: Uint8Array }, [string, number]>('SELECT body FROM legal_versions WHERE doc = ? AND version = ?');
+      const latest = db.query<Row, [string]>(
+        `SELECT ${COLS} FROM legal_versions WHERE doc = ? ORDER BY version DESC LIMIT 1`,
+      );
+      const one = db.query<Row & { body: Uint8Array }, [string, number]>(
+        `SELECT ${COLS}, body FROM legal_versions WHERE doc = ? AND version = ?`,
+      );
+      const bodyOf = db.query<{ body: Uint8Array }, [string, number]>(
+        'SELECT body FROM legal_versions WHERE doc = ? AND version = ?',
+      );
 
       // Rendered pages, by sha256 (a version never changes, so entries never go stale).
       const rendered = new Map<string, string>();
@@ -137,25 +143,27 @@ ${content}
         const etag = `"${createHash('sha256').update(JSON.stringify(documents)).digest('hex').slice(0, 16)}"`;
         c.header('ETag', etag);
         c.header('Cache-Control', 'no-cache');
-        if (c.req.header('if-none-match') === etag) return c.body(null, 304);
+        if (etagMatches(c.req.header('if-none-match'), etag)) return c.body(null, 304);
         return c.json({ documents });
       });
 
       const serve = (c: Context, r: Row, getBody: () => Uint8Array, immutable: boolean) => {
-        const format = (c.req.query('format') ?? 'raw') as Format;
+        const format = c.req.query('format') ?? 'raw';
         if (!FORMATS.includes(format)) return c.json({ error: `format must be one of ${FORMATS.join(', ')}` }, 400);
-        const render = format === 'html' && r.content_type.startsWith('text/') && !r.content_type.startsWith('text/html');
+        const render =
+          format === 'html' && r.content_type.startsWith('text/') && !r.content_type.startsWith('text/html');
         const etag = render ? `"${r.sha256}-html"` : `"${r.sha256}"`;
         c.header('ETag', etag);
         c.header('Content-Type', render ? 'text/html; charset=utf-8' : r.content_type);
         c.header('X-Content-Type-Options', 'nosniff');
+        // Served documents can't run scripts or reach the dashboard's origin, even if an HTML upload tries.
         c.header('Content-Security-Policy', SANDBOX_CSP);
         c.header('X-Legal-Version', String(r.version));
         c.header('Last-Modified', new Date(r.created_at).toUTCString());
         c.header('Cache-Control', immutable ? 'public, max-age=31536000, immutable' : 'no-cache');
-        if (c.req.header('if-none-match') === etag) return c.body(null, 304);
+        if (etagMatches(c.req.header('if-none-match'), etag)) return c.body(null, 304);
         const body = render ? page(r, getBody()) : getBody();
-        return c.body(new Uint8Array(body).buffer as ArrayBuffer);
+        return c.body(new Uint8Array(body).buffer);
       };
 
       app.get('/:doc', (c) => {
@@ -180,7 +188,9 @@ ${content}
       const bodyOf = db.query<{ body: Uint8Array; content_type: string }, [string, number]>(
         'SELECT body, content_type FROM legal_versions WHERE doc = ? AND version = ?',
       );
-      const nextVersion = db.query<{ v: number }, [string]>('SELECT COALESCE(MAX(version), 0) + 1 AS v FROM legal_versions WHERE doc = ?');
+      const nextVersion = db.query<{ v: number }, [string]>(
+        'SELECT COALESCE(MAX(version), 0) + 1 AS v FROM legal_versions WHERE doc = ?',
+      );
       const insert = db.query(
         'INSERT INTO legal_versions (doc, version, content_type, body, sha256, size, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
       );
@@ -189,19 +199,28 @@ ${content}
       app.get('/', (c) => {
         const documents = Object.fromEntries(LEGAL_DOCS.map((d) => [d, [] as unknown[]]));
         for (const r of all.all()) {
-          documents[r.doc]?.push({ version: r.version, contentType: r.content_type, sha256: r.sha256, size: r.size, updatedAt: r.created_at });
+          documents[r.doc]?.push({
+            version: r.version,
+            contentType: r.content_type,
+            sha256: r.sha256,
+            size: r.size,
+            updatedAt: r.created_at,
+          });
         }
         return c.json({ documents });
       });
 
-      app.post('/:doc', async (c) => {
+      const sizeLimit = bodyLimit({
+        maxSize: MAX_BYTES,
+        onError: (c) => c.json({ error: 'File too large (max 5 MB)' }, 413),
+      });
+      app.post('/:doc', sizeLimit, async (c) => {
         const doc = c.req.param('doc');
         if (!isDoc(doc)) return c.json({ error: 'Unknown document' }, 404);
         const type = legalContentType(c.req.header('content-type'));
         if (!type) return c.json({ error: 'Upload Markdown, plain text, HTML or PDF' }, 415);
         const body = new Uint8Array(await c.req.arrayBuffer());
         if (body.byteLength === 0) return c.json({ error: 'Empty file' }, 400);
-        if (body.byteLength > MAX_BYTES) return c.json({ error: 'File too large (max 5 MB)' }, 413);
         if (type.includes('charset=utf-8')) {
           try {
             new TextDecoder('utf-8', { fatal: true }).decode(body);
@@ -212,25 +231,30 @@ ${content}
           return c.json({ error: 'Not a PDF file' }, 400);
         }
         const sha256 = createHash('sha256').update(body).digest('hex');
-        const version = db.transaction(() => {
+        const version = transaction(db, () => {
           const v = nextVersion.get(doc)!.v;
           insert.run(doc, v, type, body, sha256, body.byteLength, Date.now());
           return v;
-        })();
+        });
         return c.json({ doc, version, contentType: type, sha256, size: body.byteLength }, 201);
       });
 
       app.get('/:doc/versions/:version{[0-9]{1,9}}', (c) => {
-        const r = bodyOf.get(c.req.param('doc'), Number(c.req.param('version')));
+        const doc = c.req.param('doc');
+        if (!isDoc(doc)) return c.json({ error: 'Unknown document' }, 404);
+        const r = bodyOf.get(doc, Number(c.req.param('version')));
         if (!r) return c.json({ error: 'Not found' }, 404);
         c.header('Content-Type', r.content_type);
+        c.header('X-Content-Type-Options', 'nosniff');
         c.header('Content-Security-Policy', SANDBOX_CSP);
         c.header('Cache-Control', 'no-store');
-        return c.body(new Uint8Array(r.body).buffer as ArrayBuffer);
+        return c.body(new Uint8Array(r.body).buffer);
       });
 
       app.delete('/:doc/versions/:version{[0-9]{1,9}}', (c) => {
-        const res = remove.run(c.req.param('doc'), Number(c.req.param('version')));
+        const doc = c.req.param('doc');
+        if (!isDoc(doc)) return c.json({ error: 'Unknown document' }, 404);
+        const res = remove.run(doc, Number(c.req.param('version')));
         if (res.changes === 0) return c.json({ error: 'Not found' }, 404);
         return c.json({ ok: true });
       });

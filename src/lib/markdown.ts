@@ -4,6 +4,8 @@
 // Everything is HTML-escaped first: raw HTML in the source is shown as text, never run,
 // and links only accept http(s), mailto, tel, anchors and relative URLs.
 
+/* eslint no-control-regex: "off" -- \u0000 marks placeholders for already-rendered HTML. */
+
 export const escapeHtml = (s: string) =>
   s.replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]!);
 
@@ -15,12 +17,16 @@ export function inline(src: string): string {
   const hold = (html: string) => `\u0000${slots.push(html) - 1}\u0000`;
 
   let s = src.replace(/\u0000/g, '');
-  s = s.replace(/(`+)([^`]|[^`][\s\S]*?[^`])\1(?!`)/g, (_, _t, code: string) => hold(`<code>${escapeHtml(code.trim())}</code>`));
+  s = s.replace(/(`+)([^`]|[^`][\s\S]*?[^`])\1(?!`)/g, (_, _t, code: string) =>
+    hold(`<code>${escapeHtml(code.trim())}</code>`),
+  );
   s = s.replace(/\\([\\`*_{}[\]()#+\-.!|<>~])/g, (_, ch: string) => hold(escapeHtml(ch)));
   s = s.replace(/\[([^\]]+)\]\(\s*<?([^\s)>]+)>?(?:\s+"[^"]*")?\s*\)/g, (whole, text: string, url: string) =>
     SAFE_URL.test(url) ? hold(`<a href="${escapeHtml(url)}">${emphasis(escapeHtml(text))}</a>`) : whole,
   );
-  s = s.replace(/<((?:https?:\/\/|mailto:)[^\s>]+)>/gi, (_, url: string) => hold(`<a href="${escapeHtml(url)}">${escapeHtml(url.replace(/^mailto:/i, ''))}</a>`));
+  s = s.replace(/<((?:https?:\/\/|mailto:)[^\s>]+)>/gi, (_, url: string) =>
+    hold(`<a href="${escapeHtml(url)}">${escapeHtml(url.replace(/^mailto:/i, ''))}</a>`),
+  );
   s = autolink(s, hold);
 
   s = emphasis(escapeHtml(s));
@@ -31,8 +37,12 @@ export function inline(src: string): string {
 /** Bare URLs and email addresses → links (replaced by placeholders from `hold`). */
 function autolink(s: string, hold: (html: string) => string) {
   return s
-    .replace(/\bhttps?:\/\/[^\s<>"\u0000]*[^\s<>".,;:!?)'\]\u0000]/gi, (url) => hold(`<a href="${escapeHtml(url)}">${escapeHtml(url)}</a>`))
-    .replace(/\b[\w.+-]+@[\w-]+(?:\.[\w-]+)+\b/g, (mail) => hold(`<a href="mailto:${escapeHtml(mail)}">${escapeHtml(mail)}</a>`));
+    .replace(/\bhttps?:\/\/[^\s<>"\u0000]*[^\s<>".,;:!?)'\]\u0000]/gi, (url) =>
+      hold(`<a href="${escapeHtml(url)}">${escapeHtml(url)}</a>`),
+    )
+    .replace(/\b[\w.+-]+@[\w-]+(?:\.[\w-]+)+\b/g, (mail) =>
+      hold(`<a href="mailto:${escapeHtml(mail)}">${escapeHtml(mail)}</a>`),
+    );
 }
 
 function emphasis(s: string) {
@@ -67,7 +77,12 @@ function blocks(lines: string[]): string {
   let i = 0;
   const isBlank = (l: string | undefined) => l === undefined || l.trim() === '';
   const startsBlock = (l: string, next?: string) =>
-    HEADING.test(l) || RULE.test(l) || FENCE.test(l) || QUOTE.test(l) || ITEM.test(l) || (l.includes('|') && next !== undefined && TABLE_SEP.test(next));
+    HEADING.test(l) ||
+    RULE.test(l) ||
+    FENCE.test(l) ||
+    QUOTE.test(l) ||
+    ITEM.test(l) ||
+    (l.includes('|') && next !== undefined && TABLE_SEP.test(next));
 
   while (i < lines.length) {
     const line = lines[i]!;
@@ -93,18 +108,29 @@ function blocks(lines: string[]): string {
       i++;
     } else if (QUOTE.test(line)) {
       const inner: string[] = [];
-      while (i < lines.length && !isBlank(lines[i]) && (QUOTE.test(lines[i]!) || !startsBlock(lines[i]!))) inner.push(lines[i++]!.replace(QUOTE, ''));
+      while (i < lines.length && !isBlank(lines[i]) && (QUOTE.test(lines[i]!) || !startsBlock(lines[i]!)))
+        inner.push(lines[i++]!.replace(QUOTE, ''));
       out.push(`<blockquote>${blocks(inner)}</blockquote>`);
     } else if (line.includes('|') && TABLE_SEP.test(lines[i + 1] ?? '')) {
       const head = cells(line);
-      const align = cells(lines[i + 1]!).map((c) => (c.startsWith(':') && c.endsWith(':') ? 'center' : c.endsWith(':') ? 'right' : ''));
-      const td = (tag: string, c: string, j: number) => `<${tag}${align[j] ? ` style="text-align:${align[j]}"` : ''}>${inline(c)}</${tag}>`;
+      const align = cells(lines[i + 1]!).map((c) =>
+        c.startsWith(':') && c.endsWith(':') ? 'center' : c.endsWith(':') ? 'right' : '',
+      );
+      const td = (tag: string, c: string, j: number) =>
+        `<${tag}${align[j] ? ` style="text-align:${align[j]}"` : ''}>${inline(c)}</${tag}>`;
       i += 2;
       const rows: string[] = [];
       while (i < lines.length && !isBlank(lines[i]) && lines[i]!.includes('|')) {
-        rows.push(`<tr>${cells(lines[i++]!).slice(0, head.length).map((c, j) => td('td', c, j)).join('')}</tr>`);
+        rows.push(
+          `<tr>${cells(lines[i++]!)
+            .slice(0, head.length)
+            .map((c, j) => td('td', c, j))
+            .join('')}</tr>`,
+        );
       }
-      out.push(`<div class="table"><table><thead><tr>${head.map((c, j) => td('th', c, j)).join('')}</tr></thead><tbody>${rows.join('')}</tbody></table></div>`);
+      out.push(
+        `<div class="table"><table><thead><tr>${head.map((c, j) => td('th', c, j)).join('')}</tr></thead><tbody>${rows.join('')}</tbody></table></div>`,
+      );
     } else if ((m = ITEM.exec(line))) {
       const indent = m[1]!.length;
       const ordered = /\d/.test(m[2]!);
@@ -164,7 +190,9 @@ export function renderText(src: string): string {
       const slots: string[] = [];
       const hold = (html: string) => `\u0000${slots.push(html) - 1}\u0000`;
       const linked = autolink(p, hold);
-      return `<p>${escapeHtml(linked).replace(/\n/g, '<br>\n').replace(/\u0000(\d+)\u0000/g, (_, i: string) => slots[Number(i)]!)}</p>`;
+      return `<p>${escapeHtml(linked)
+        .replace(/\n/g, '<br>\n')
+        .replace(/\u0000(\d+)\u0000/g, (_, i: string) => slots[Number(i)]!)}</p>`;
     })
     .join('\n');
 }

@@ -16,7 +16,10 @@ if (adminPassword.length < 8) {
 }
 
 const list = (name: string) =>
-  (process.env[name] ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+  (process.env[name] ?? '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
 
 /** Push key files live in ./keys: a file name is looked up there, an absolute path is used as is. */
 export const keyFilePath = (value: string | undefined) => (value?.trim() ? resolve('keys', value.trim()) : '');
@@ -39,7 +42,8 @@ export const config = {
   adminPassword,
   timeZone: process.env.TIME_ZONE || 'Europe/Paris',
   retentionDays: int('RETENTION_DAYS', 400),
-  trustProxy: process.env.TRUST_PROXY === '1',
+  /** Number of reverse proxies in front of the server (src/lib/clientIp.ts); 0 = none. */
+  trustProxy: int('TRUST_PROXY', 0),
   publicUrl: (process.env.PUBLIC_URL ?? '').replace(/\/+$/, ''),
   /** Push notifications for timetable changes (src/modules/notify). Off until NOTIFY_ENABLED=1. */
   notify: {

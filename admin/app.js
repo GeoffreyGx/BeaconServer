@@ -1,11 +1,13 @@
 // Beacon admin dashboard. Plain ES module, no build step. Talks to /admin/api.
 const $ = (sel) => document.querySelector(sel);
-const esc = (s) => String(s).replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]);
+const esc = (s) =>
+  String(s).replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]);
 const fmt = new Intl.NumberFormat();
 const fmtPct = (p) => `${p >= 10 || p === 0 ? p.toFixed(0) : p.toFixed(1)}%`;
 const fmtDay = (day, opts = { day: 'numeric', month: 'short' }) =>
   new Date(`${day}T12:00:00Z`).toLocaleDateString(undefined, { timeZone: 'UTC', ...opts });
-const fmtBytes = (n) => (n < 1024 ? `${n} B` : n < 1024 ** 2 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1024 ** 2).toFixed(1)} MB`);
+const fmtBytes = (n) =>
+  n < 1024 ? `${n} B` : n < 1024 ** 2 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1024 ** 2).toFixed(1)} MB`;
 
 // ---- API ----------------------------------------------------------------------------------
 async function api(path, { method = 'GET', body, raw } = {}) {
@@ -39,6 +41,10 @@ function showApp() {
   $('#login-view').hidden = true;
   $('#app-view').hidden = false;
   loadOverview();
+  // The address the server reads for this browser, to check the TRUST_PROXY setting.
+  getJson('/session')
+    .then((s) => ($('#client-ip').textContent = s.ip ? `Seen as ${s.ip}` : ''))
+    .catch(() => {});
 }
 
 $('#login-form').addEventListener('submit', async (e) => {
@@ -105,7 +111,9 @@ $('#toggle-table').addEventListener('click', () => {
 
 // CSV exports are plain GET downloads (the session cookie is enough), for the selected range.
 const updateCsvLinks = () =>
-  document.querySelectorAll('[data-csv]').forEach((a) => (a.href = `/admin/api/analytics/export.csv?kind=${a.dataset.csv}&days=${days}`));
+  document
+    .querySelectorAll('[data-csv]')
+    .forEach((a) => (a.href = `/admin/api/analytics/export.csv?kind=${a.dataset.csv}&days=${days}`));
 
 async function loadOverview() {
   updateCsvLinks();
@@ -128,21 +136,33 @@ function renderOverview() {
     [`New · ${rangeLabel}`, s.newUsers, 'First seen in range'],
   ];
   $('#tiles').innerHTML = tiles
-    .map(([label, value, sub]) => `<div class="card tile"><div class="label">${esc(label)}</div><div class="value">${fmt.format(value)}</div><div class="sub">${esc(sub)}</div></div>`)
+    .map(
+      ([label, value, sub]) =>
+        `<div class="card tile"><div class="label">${esc(label)}</div><div class="value">${fmt.format(value)}</div><div class="sub">${esc(sub)}</div></div>`,
+    )
     .join('');
 
   lineChart($('#dau-chart'), s.daily);
-  $('#dau-table').innerHTML = `<table><thead><tr><th>Day</th><th class="num">Active</th><th class="num">New</th></tr></thead><tbody>${s.daily
-    .slice()
-    .reverse()
-    .map((d) => `<tr><td>${esc(fmtDay(d.day, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' }))}</td><td class="num">${fmt.format(d.active)}</td><td class="num">${fmt.format(d.new)}</td></tr>`)
-    .join('')}</tbody></table>`;
+  $('#dau-table').innerHTML =
+    `<table><thead><tr><th>Day</th><th class="num">Active</th><th class="num">New</th></tr></thead><tbody>${s.daily
+      .slice()
+      .reverse()
+      .map(
+        (d) =>
+          `<tr><td>${esc(fmtDay(d.day, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' }))}</td><td class="num">${fmt.format(d.active)}</td><td class="num">${fmt.format(d.new)}</td></tr>`,
+      )
+      .join('')}</tbody></table>`;
 
   const activeInRange = s.versions.reduce((n, v) => n + v.count, 0);
   $('#versions-note').textContent = `${fmt.format(activeInRange)} users active in the ${rangeLabel}`;
   $('#platforms-note').textContent = $('#versions-note').textContent;
   barList($('#versions-chart'), s.versions, (k) => `v${k}`);
-  barList($('#platforms-chart'), s.platforms, (k) => ({ ios: 'iOS', android: 'Android', watchos: 'watchOS', wearos: 'Wear OS', web: 'Web', other: 'Other' })[k] ?? k);
+  barList(
+    $('#platforms-chart'),
+    s.platforms,
+    (k) =>
+      ({ ios: 'iOS', android: 'Android', watchos: 'watchOS', wearos: 'Wear OS', web: 'Web', other: 'Other' })[k] ?? k,
+  );
 }
 
 /** Horizontal bars: one per category, share of the total; label + percentage always visible. */
@@ -165,7 +185,11 @@ function barList(el, rows, label) {
   el.querySelectorAll('.bar-row').forEach((row) => {
     const r = rows[Number(row.dataset.i)];
     row.addEventListener('mousemove', (e) =>
-      showTip(`<div class="t-head">${esc(label(r.key))}</div><b>${fmt.format(r.count)}</b> users · ${fmtPct(r.pct)}`, e.clientX, e.clientY),
+      showTip(
+        `<div class="t-head">${esc(label(r.key))}</div><b>${fmt.format(r.count)}</b> users · ${fmtPct(r.pct)}`,
+        e.clientX,
+        e.clientY,
+      ),
     );
     row.addEventListener('mouseleave', hideTip);
   });
@@ -245,7 +269,10 @@ function lineChart(el, data) {
 let resizeTimer;
 window.addEventListener('resize', () => {
   clearTimeout(resizeTimer);
-  resizeTimer = setTimeout(() => summaryData && !$('#tab-overview').hidden && lineChart($('#dau-chart'), summaryData.daily), 150);
+  resizeTimer = setTimeout(
+    () => summaryData && !$('#tab-overview').hidden && lineChart($('#dau-chart'), summaryData.daily),
+    150,
+  );
 });
 
 // ---- Content ------------------------------------------------------------------------------
@@ -275,9 +302,13 @@ function renderFiles() {
     item(META, 'Manifest metadata', 'meta field of manifest.json') +
     '<li class="sep" aria-hidden="true"></li>' +
     (files.length
-      ? files.map((f) => item(f.name, f.name, `${fmtBytes(f.size)} · ${new Date(f.updatedAt).toLocaleString()}`)).join('')
+      ? files
+          .map((f) => item(f.name, f.name, `${fmtBytes(f.size)} · ${new Date(f.updatedAt).toLocaleString()}`))
+          .join('')
       : '<li class="muted none">No files yet.</li>');
-  $('#files').querySelectorAll('button').forEach((b) => b.addEventListener('click', () => openFile(b.dataset.name)));
+  $('#files')
+    .querySelectorAll('button')
+    .forEach((b) => b.addEventListener('click', () => openFile(b.dataset.name)));
 }
 
 function confirmDiscard() {
@@ -304,7 +335,8 @@ async function openFile(name) {
         : `${f.contentType} · sha256 ${f.sha256.slice(0, 12)}…`;
     } else {
       current = { name, text: null, dirty: false };
-      $('#editor-hint').textContent = `${f.contentType} · ${fmtBytes(f.size)} — binary file, replace it with Upload (same name).`;
+      $('#editor-hint').textContent =
+        `${f.contentType} · ${fmtBytes(f.size)} — binary file, replace it with Upload (same name).`;
       if (f.contentType.startsWith('image/') && f.contentType !== 'image/svg+xml') {
         const blob = await (await api(`/content/files/${encodeURIComponent(name)}`)).blob();
         $('#preview').src = URL.createObjectURL(blob);
@@ -397,7 +429,11 @@ $('#new-file').addEventListener('click', async () => {
   if (!NAME_RE.test(name)) return alert('Use letters, digits, ".", "_" and "-" only (max 100 characters).');
   if (files.some((f) => f.name === name)) return openFile(name);
   try {
-    await api(`/content/files/${encodeURIComponent(name)}`, { method: 'PUT', body: name.endsWith('.json') ? '{}\n' : '', raw: true });
+    await api(`/content/files/${encodeURIComponent(name)}`, {
+      method: 'PUT',
+      body: name.endsWith('.json') ? '{}\n' : '',
+      raw: true,
+    });
     current = null;
     await loadFiles();
     await openFile(name);
@@ -430,8 +466,18 @@ window.addEventListener('beforeunload', (e) => {
 // ---- Legal --------------------------------------------------------------------------------
 const LEGAL = { privacy: 'Privacy policy', terms: 'Terms of use' };
 // The file input's type can be empty (e.g. .md on some systems): fall back to the extension.
-const LEGAL_EXT = { md: 'text/markdown', markdown: 'text/markdown', txt: 'text/plain', html: 'text/html', htm: 'text/html', pdf: 'application/pdf' };
-const fmtType = (t) => ({ 'text/markdown': 'Markdown', 'text/plain': 'Text', 'text/html': 'HTML', 'application/pdf': 'PDF' })[t.split(';')[0]] ?? t;
+const LEGAL_EXT = {
+  md: 'text/markdown',
+  markdown: 'text/markdown',
+  txt: 'text/plain',
+  html: 'text/html',
+  htm: 'text/html',
+  pdf: 'application/pdf',
+};
+const fmtType = (t) =>
+  ({ 'text/markdown': 'Markdown', 'text/plain': 'Text', 'text/html': 'HTML', 'application/pdf': 'PDF' })[
+    t.split(';')[0]
+  ] ?? t;
 
 async function loadLegal() {
   const el = $('#legal-docs');
@@ -443,7 +489,10 @@ async function loadLegal() {
         const cur = versions[0];
         const rows = versions
           .map(
-            (v, i) => `<tr><td>v${v.version}${i === 0 ? ' <span class="muted">current</span>' : ''}</td><td>${esc(fmtType(v.contentType))}</td>
+            (
+              v,
+              i,
+            ) => `<tr><td>v${v.version}${i === 0 ? ' <span class="muted">current</span>' : ''}</td><td>${esc(fmtType(v.contentType))}</td>
               <td class="num">${esc(fmtBytes(v.size))}</td><td>${esc(new Date(v.updatedAt).toLocaleString())}</td>
               <td class="num"><a class="ghost button small" href="/v1/legal/${doc}/versions/${v.version}?format=html" target="_blank" rel="noopener">Open</a>
               <button class="ghost small danger" data-del="${doc}" data-v="${v.version}">Delete</button></td></tr>`,
@@ -452,8 +501,12 @@ async function loadLegal() {
         return `<section class="card">
           <div class="card-head"><h3>${esc(title)}</h3>
             <div class="actions">
-              ${cur ? `<a class="ghost button small" href="/v1/legal/${doc}?format=html" target="_blank" rel="noopener">Web page</a>
-                <a class="ghost button small" href="/v1/legal/${doc}" target="_blank" rel="noopener">Raw file</a>` : ''}
+              ${
+                cur
+                  ? `<a class="ghost button small" href="/v1/legal/${doc}?format=html" target="_blank" rel="noopener">Web page</a>
+                <a class="ghost button small" href="/v1/legal/${doc}" target="_blank" rel="noopener">Raw file</a>`
+                  : ''
+              }
               <label class="primary button small">Upload new version<input type="file" data-upload="${doc}" accept=".md,.markdown,.txt,.html,.htm,.pdf" hidden></label>
             </div>
           </div>
@@ -464,7 +517,9 @@ async function loadLegal() {
       })
       .join('');
     el.querySelectorAll('[data-upload]').forEach((input) => input.addEventListener('change', uploadLegal));
-    el.querySelectorAll('[data-del]').forEach((b) => b.addEventListener('click', () => deleteLegal(b.dataset.del, b.dataset.v)));
+    el.querySelectorAll('[data-del]').forEach((b) =>
+      b.addEventListener('click', () => deleteLegal(b.dataset.del, b.dataset.v)),
+    );
   } catch (err) {
     el.innerHTML = `<p class="error">${esc(err.message)}</p>`;
   }
@@ -532,15 +587,26 @@ async function loadNotify() {
     const platforms = `iOS ${fmt.format(sub.ios.active + sub.ios.refresh)}${s.configured.ios ? '' : ' (APNs off)'} · Android ${fmt.format(sub.android.active + sub.android.refresh)}${s.configured.android ? '' : ' (FCM off)'}`;
     const tiles = [
       ['Subscriptions', sub.total, platforms],
-      ['Active', sub.ios.active + sub.android.active, `iOS ${fmt.format(sub.ios.active)} · Android ${fmt.format(sub.android.active)}`],
+      [
+        'Active',
+        sub.ios.active + sub.android.active,
+        `iOS ${fmt.format(sub.ios.active)} · Android ${fmt.format(sub.android.active)}`,
+      ],
       ['Waiting for a new link', sub.ios.refresh + sub.android.refresh, 'Status "refresh"'],
       ['Timetables polled', s.feeds.ok, `${fmt.format(s.feeds.dead)} without a working link`],
-      ['Requests · 24 h', s.requests24h.total, `${fmtPct(100 * s.requests24h.errorRate)} errors (${fmt.format(s.requests24h.failed)})`],
+      [
+        'Requests · 24 h',
+        s.requests24h.total,
+        `${fmtPct(100 * s.requests24h.errorRate)} errors (${fmt.format(s.requests24h.failed)})`,
+      ],
       ['Pushes · 24 h', s.pushes24h.sent, `${fmt.format(s.pushes24h.failed)} failed`],
     ];
     $('#notify-tiles').innerHTML =
       tiles
-        .map(([label, value, sub]) => `<div class="card tile"><div class="label">${esc(label)}</div><div class="value">${fmt.format(value)}</div><div class="sub">${esc(sub)}</div></div>`)
+        .map(
+          ([label, value, sub]) =>
+            `<div class="card tile"><div class="label">${esc(label)}</div><div class="value">${fmt.format(value)}</div><div class="sub">${esc(sub)}</div></div>`,
+        )
         .join('') +
       `<div class="card tile"><div class="label">Last successful poll</div><div class="sub">${esc(fmtWhen(s.lastOkPollAt))}</div></div>`;
   } catch (err) {

@@ -1,0 +1,8 @@
+# Generated or not ours to format.
+bun.lock
+node_modules
+data
+demo-data
+docs
+# Prose: Prettier would re-pad every table.
+*.md

@@ -42,11 +42,15 @@ dashboard is plain HTML/CSS/JS in `admin/`, with no build step.
 bun install
 cp .env.example .env       # set ADMIN_PASSWORD (≥ 8 chars)
 bun dev                    # http://localhost:3000, dashboard at /admin
-bun test                   # tests (test/api.test.ts, temp DATA_DIR)
+bun test                   # tests (test/*.test.ts, temp DATA_DIR)
 bun run typecheck          # tsc --noEmit
+bun run lint               # ESLint (eslint.config.js, type-aware)
+bun run format             # Prettier (.prettierrc.json); format:check only checks
+bun run check              # all of the above, as CI runs them
 ```
 
-Run `bun test` and `bun run typecheck` before declaring a task done. Use `bun`, not npm.
+Run `bun run check` before declaring a task done (CI fails on lint or formatting too: run
+`bun run format` first). Use `bun`, not npm.
 Demo data for the dashboard: see README ("Preview the dashboard with fake data").
 
 ## Code map
@@ -55,19 +59,24 @@ Demo data for the dashboard: see README ("Preview the dashboard with fake data")
 src/index.ts             entry point (Bun.serve)
 src/app.ts               Hono app: mounts modules at /v1/<name> and /admin/api/<name>, serves admin/
 src/config.ts            env config (see .env.example)
-src/db.ts                SQLite + per-module migrations
-src/module.ts            Module interface (name, migrations, public, admin, start)
+src/db.ts                SQLite + per-module migrations, transaction() helper
+src/module.ts            Module interface (name, migrations, public, admin, start, stop)
 src/modules/index.ts     list of enabled modules
 src/modules/content/     manifest + files, ETags
 src/modules/analytics/   ping, opt-out, dashboard summary
 src/modules/legal/       privacy policy / terms uploads, versioned, ?format=html pages
 src/modules/notify/      timetable-change push notifications: ICS polling, APNs / FCM (off unless NOTIFY_ENABLED=1)
+                         index.ts routes · engine.ts logic · schema.ts tables · validate.ts input checks
+                         ics / snapshot / upstream / push / secrets / time: one concern each
 src/lib/auth.ts          admin login, signed session cookie, X-Beacon-Admin check
-src/lib/rateLimit.ts     in-memory per-IP rate limiting
+src/lib/clientIp.ts      client IP from X-Forwarded-For (TRUST_PROXY = number of proxies), rate-limit key
+src/lib/rateLimit.ts     in-memory per-IP rate limiting (an IPv6 /64 counts as one)
+src/lib/http.ts          sandbox CSP for served files, If-None-Match matching
 src/lib/markdown.ts      small, escape-first Markdown → HTML renderer (legal pages)
 admin/                   dashboard (index.html, app.js, style.css)
 scripts/seed-demo.ts     fake analytics data
-test/                    API tests (api.test.ts), renderer tests (markdown.test.ts), notify tests (notify.test.ts, local fake servers only)
+test/                    API tests (api.test.ts), lib helpers (lib.test.ts), renderer (markdown.test.ts),
+                         notify (notify.test.ts, local fake servers only)
 ```
 
 ## Conventions
@@ -76,6 +85,9 @@ test/                    API tests (api.test.ts), renderer tests (markdown.test.
   (see `src/module.ts` and the README). Give it a dashboard tab in `admin/` if it needs one.
 - **Migrations are append-only**: never edit a shipped migration, add a new one.
 - Validate every public input (lengths, regexes, allow-lists, like `parsePing`) and rate-limit public routes.
+- A route that serves an uploaded file a browser could run (HTML, SVG, XML) sets `SANDBOX_CSP`
+  (`src/lib/http.ts`), and so does an admin route: the dashboard's own CSP only covers its pages.
+- Use `transaction(db, fn)` from `src/db.ts` for anything that writes more than one row.
 - Admin write routes rely on the session plus the `X-Beacon-Admin: 1` header (CSRF guard).
 - "Days" are computed in `TIME_ZONE` (default Europe/Paris) with `src/modules/analytics/util.ts`.
 - Keep the README's API table and the header comment of each module in sync with the routes.

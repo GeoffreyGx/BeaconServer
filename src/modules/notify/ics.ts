@@ -33,7 +33,10 @@ type Prop = { name: string; params: Record<string, string>; value: string };
 
 /** RFC 5545 §3.1: a line starting with a space or a tab continues the previous one. */
 export function unfold(text: string): string[] {
-  return text.replace(/\r\n?/g, '\n').replace(/\n[ \t]/g, '').split('\n');
+  return text
+    .replace(/\r\n?/g, '\n')
+    .replace(/\n[ \t]/g, '')
+    .split('\n');
 }
 
 /** RFC 5545 §3.3.11: \\ \; \, \n (or \N). */
@@ -75,8 +78,18 @@ function parseDate(prop: Prop, timeZone: string): number | null {
 }
 
 const MONTHS: [string, number][] = [
-  ['jan', 1], ['fev', 2], ['mar', 3], ['avr', 4], ['mai', 5], ['juin', 6],
-  ['juil', 7], ['aou', 8], ['sep', 9], ['oct', 10], ['nov', 11], ['dec', 12],
+  ['jan', 1],
+  ['fev', 2],
+  ['mar', 3],
+  ['avr', 4],
+  ['mai', 5],
+  ['juin', 6],
+  ['juil', 7],
+  ['aou', 8],
+  ['sep', 9],
+  ['oct', 10],
+  ['nov', 11],
+  ['dec', 12],
 ];
 
 const fold = (s: string) => s.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
@@ -104,7 +117,7 @@ export function parseCaldesc(caldesc: string, timeZone: string): { name: string;
 }
 
 /** Whether the body looks like an ICS file (it may start with a BOM or blank lines). */
-export const looksLikeIcs = (text: string) => /^﻿?\s*BEGIN:VCALENDAR/i.test(text);
+export const looksLikeIcs = (text: string) => /^\uFEFF?\s*BEGIN:VCALENDAR/i.test(text);
 
 /** Parses an ICS export; null if the text isn't a calendar. */
 export function parseIcs(text: string, timeZone: string): Calendar | null {
@@ -116,7 +129,7 @@ export function parseIcs(text: string, timeZone: string): Calendar | null {
   let event: Map<string, Prop> | null = null;
   let nested = 0; // VALARM and other components inside an event
 
-  for (const line of unfold(text.replace(/^﻿/, ''))) {
+  for (const line of unfold(text.replace(/^\uFEFF/, ''))) {
     const prop = parseLine(line);
     if (!prop) continue;
     if (prop.name === 'BEGIN') {
@@ -146,7 +159,13 @@ export function parseIcs(text: string, timeZone: string): Calendar | null {
   }
 
   const header = caldesc === null ? null : parseCaldesc(caldesc, timeZone);
-  return { caldesc, name: header?.name ?? null, validFrom: calStart, validUntil: calEnd ?? header?.validUntil ?? null, events };
+  return {
+    caldesc,
+    name: header?.name ?? null,
+    validFrom: calStart,
+    validUntil: calEnd ?? header?.validUntil ?? null,
+    events,
+  };
 }
 
 function toEvent(props: Map<string, Prop>, timeZone: string): IcsEvent | null {

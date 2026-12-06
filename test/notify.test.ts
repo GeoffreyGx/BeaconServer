@@ -40,7 +40,11 @@ for (const k of ['log', 'warn', 'error'] as const) {
 const secretsSeen = new Set<string>();
 
 // ---- ICS fixtures -----------------------------------------------------------------------------------
-const icsDate = (ms: number) => new Date(ms).toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
+const icsDate = (ms: number) =>
+  new Date(ms)
+    .toISOString()
+    .replace(/[-:]/g, '')
+    .replace(/\.\d{3}/, '');
 const escText = (s: string) => s.replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\n/g, '\\n');
 const foldLine = (line: string) => {
   const out: string[] = [];
@@ -63,7 +67,13 @@ function ics({
   calEnd = Date.UTC(2027, 0, 24),
   events,
   stamp = '20261206T133358Z',
-}: { name?: string; until?: string; calEnd?: number; events: Ev[]; stamp?: string }) {
+}: {
+  name?: string;
+  until?: string;
+  calEnd?: number;
+  events: Ev[];
+  stamp?: string;
+}) {
   const desc = `Emploi du temps de <${name}> <TD> 6-L1IN-P2-G1 MI - I 1 (+CMI) généré par le logiciel HP (©INDEX ÉDUCATION) le 06 déc. 2026 - Avignon Université - valable sur la période du 29 juin 2026 au ${until} - Semaines : semaine 27 - 3`;
   const lines = [
     'BEGIN:VCALENDAR',
@@ -93,7 +103,7 @@ function ics({
 /** A few classes over the next weeks, relative to t0, plus one beyond the 4-week window. */
 const classes = (t0: number, tag = 'A'): Ev[] => [
   { start: t0 + DAY + 2 * HOUR, desc: `Matière : RÉSEAUX ${tag}\nSalle : S3\nType : CM\n` },
-  { start: t0 + 2 * DAY, desc: `Matière : ALGORITHMIQUE\, SU ${tag}\nSalle : C 022\nType : TD\n` },
+  { start: t0 + 2 * DAY, desc: `Matière : ALGORITHMIQUE\\, SU ${tag}\nSalle : C 022\nType : TD\n` },
   { start: t0 + 8 * DAY, desc: `Matière : SYSTÈMES ${tag}\nSalle : S6\nType : TP\n` },
   { start: t0 + 15 * DAY, desc: `Matière : ANGLAIS ${tag}\nSalle : S1\nType : TD\n` },
   { start: t0 + 40 * DAY, desc: `Matière : PROJET ${tag}\nSalle : S2\nType : TD\n` },
@@ -110,7 +120,12 @@ const icsServer = Bun.serve({
   port: 0,
   async fetch(req) {
     const hash = decodeURIComponent(new URL(req.url).pathname.split('/').pop()!);
-    hits.push({ hash, at: performance.now(), ifNoneMatch: req.headers.get('if-none-match'), ua: req.headers.get('user-agent') });
+    hits.push({
+      hash,
+      at: performance.now(),
+      ifNoneMatch: req.headers.get('if-none-match'),
+      ua: req.headers.get('user-agent'),
+    });
     active++;
     maxActive = Math.max(maxActive, active);
     try {
@@ -131,7 +146,12 @@ const feedBaseUrl = `http://127.0.0.1:${icsServer.port}/api/exportAgenda/tdoptio
 const hitsFor = (hash: string) => hits.filter((h) => h.hash === hash).length;
 
 // ---- Harness ------------------------------------------------------------------------------------
-const TEXTS = { changedTitle: 'Emploi du temps modifié', changedBody: 'Votre emploi du temps a changé', refreshTitle: 'Ouvrez Beacon', refreshBody: 'Pour garder vos notifications' };
+const TEXTS = {
+  changedTitle: 'Emploi du temps modifié',
+  changedBody: 'Votre emploi du temps a changé',
+  refreshTitle: 'Ouvrez Beacon',
+  refreshBody: 'Pour garder vos notifications',
+};
 let tokenSeq = 0;
 const iosToken = () => {
   const t = (++tokenSeq).toString(16).padStart(64, 'a');
@@ -166,9 +186,9 @@ const subBody = (hash: string, extra: Record<string, unknown> = {}) => ({
 type Sent = { target: PushTarget; msg: PushMessage };
 function stubSender(sent: Sent[], results: Map<string, PushResult>): PushSender {
   return {
-    async send(target, msg) {
+    send(target, msg) {
       sent.push({ target, msg });
-      return results.get(target.token) ?? 'ok';
+      return Promise.resolve(results.get(target.token) ?? 'ok');
     },
     close() {},
   };
@@ -196,20 +216,31 @@ function setup(o: NotifyModuleOptions = {}, shared?: { dataDir: string }) {
     ...o,
   });
   migrate(db, [mod]);
-  const ctx = { db, config: { ...config, dataDir, trustProxy: true } };
+  const ctx = { db, config: { ...config, dataDir, trustProxy: 1 } };
   const app = createApp([mod], ctx);
   const engine = mod.engine(ctx);
   const ip = () => `10.0.${Math.floor(++ipSeq / 250)}.${ipSeq % 250}`;
   const post = (body: unknown, from = ip()) =>
-    app.request('/v1/notify/subscriptions', { method: 'POST', headers: { 'content-type': 'application/json', 'x-forwarded-for': from }, body: JSON.stringify(body) });
+    app.request('/v1/notify/subscriptions', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-forwarded-for': from },
+      body: JSON.stringify(body),
+    });
   const put = (id: string, secret: string | null, body: unknown) =>
     app.request(`/v1/notify/subscriptions/${id}`, {
       method: 'PUT',
-      headers: { 'content-type': 'application/json', 'x-forwarded-for': ip(), ...(secret ? { authorization: `Bearer ${secret}` } : {}) },
+      headers: {
+        'content-type': 'application/json',
+        'x-forwarded-for': ip(),
+        ...(secret ? { authorization: `Bearer ${secret}` } : {}),
+      },
       body: JSON.stringify(body),
     });
   const del = (id: string, secret: string | null) =>
-    app.request(`/v1/notify/subscriptions/${id}`, { method: 'DELETE', headers: { 'x-forwarded-for': ip(), ...(secret ? { authorization: `Bearer ${secret}` } : {}) } });
+    app.request(`/v1/notify/subscriptions/${id}`, {
+      method: 'DELETE',
+      headers: { 'x-forwarded-for': ip(), ...(secret ? { authorization: `Bearer ${secret}` } : {}) },
+    });
   const subscribe = async (hash: string, extra: Record<string, unknown> = {}) => {
     const res = await post(subBody(hash, extra));
     expect(res.status).toBe(201);
@@ -228,7 +259,7 @@ function setup(o: NotifyModuleOptions = {}, shared?: { dataDir: string }) {
 }
 
 afterAll(() => {
-  icsServer.stop(true);
+  void icsServer.stop(true);
   Object.assign(console, originals);
 });
 
@@ -260,7 +291,9 @@ describe('ICS parser', () => {
     const cal = parseIcs(SAMPLE, 'Europe/Paris')!;
     expect(cal.events).toHaveLength(1);
     const e = cal.events[0]!;
-    expect(e.title).toBe('Matière : BASES DE LA PROGRAMMATION, SU\nEnseignant : BONNEFOY Ludovic\nTD : MI - I 1 (+CMI)\nSalle : S6 = C 022\nType : TD\n');
+    expect(e.title).toBe(
+      'Matière : BASES DE LA PROGRAMMATION, SU\nEnseignant : BONNEFOY Ludovic\nTD : MI - I 1 (+CMI)\nSalle : S6 = C 022\nType : TD\n',
+    );
     expect(e.summary).toBe('BASES DE LA PROGRAMMATION, SU - BONNEFOY Ludovic - MI - I 1 (+CMI) - TD');
     expect(e.start).toBe(Date.UTC(2026, 11, 1, 12));
     expect(e.end).toBe(Date.UTC(2026, 11, 1, 15));
@@ -397,29 +430,75 @@ describe('ICS parser', () => {
   });
 
   test('travel slots are ignored whatever their accents and spacing', () => {
-    for (const title of ['Matière : Temps de deplacement\nType : Autre\n', 'Matière : Temps de déplacement\n', 'Matière : TEMPS DE  DEPLACEMENT'])
+    for (const title of [
+      'Matière : Temps de deplacement\nType : Autre\n',
+      'Matière : Temps de déplacement\n',
+      'Matière : TEMPS DE  DEPLACEMENT',
+    ])
       expect(isIgnored({ title, summary: '' })).toBe(true);
     expect(isIgnored({ title: 'Matière : DÉPLACEMENTS ET TEMPS\n', summary: '' })).toBe(false);
   });
 
   test('French months, full or abbreviated', () => {
-    expect(['janv.', 'janvier', 'févr', 'fevrier', 'mars', 'avr.', 'mai', 'juin', 'juil.', 'août', 'sept.', 'oct', 'nov.', 'déc.', 'décembre'].map(frenchMonth)).toEqual([
-      1, 1, 2, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 12,
-    ]);
-    const { validUntil } = parseCaldesc('Emploi du temps de X généré le 1 déc. - valable sur la période du 1er sept. 2026 au 3 juil. 2027', 'Europe/Paris');
+    expect(
+      [
+        'janv.',
+        'janvier',
+        'févr',
+        'fevrier',
+        'mars',
+        'avr.',
+        'mai',
+        'juin',
+        'juil.',
+        'août',
+        'sept.',
+        'oct',
+        'nov.',
+        'déc.',
+        'décembre',
+      ].map(frenchMonth),
+    ).toEqual([1, 1, 2, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 12]);
+    const { validUntil } = parseCaldesc(
+      'Emploi du temps de X généré le 1 déc. - valable sur la période du 1er sept. 2026 au 3 juil. 2027',
+      'Europe/Paris',
+    );
     expect(validUntil).toBe(Date.UTC(2027, 6, 3, 22)); // summer time: UTC+2
-    expect(parseCaldesc('Emploi du temps de X', 'Europe/Paris')).toEqual({ name: 'Emploi du temps de X', validUntil: null });
+    expect(parseCaldesc('Emploi du temps de X', 'Europe/Paris')).toEqual({
+      name: 'Emploi du temps de X',
+      validUntil: null,
+    });
   });
 
   test('local and all-day times, cancelled events, holidays and travel times', () => {
     const cal = parseIcs(
       [
         'BEGIN:VCALENDAR',
-        'BEGIN:VEVENT', 'DTSTART;TZID=Europe/Paris:20261208T100000', 'DTEND;TZID=Europe/Paris:20261208T120000', 'DESCRIPTION:A', 'END:VEVENT',
-        'BEGIN:VEVENT', 'DTSTART;VALUE=DATE:20261225', 'DESCRIPTION:Férié', 'END:VEVENT',
-        'BEGIN:VEVENT', 'DTSTART:20261209T080000Z', 'STATUS:CANCELLED', 'DESCRIPTION:B', 'END:VEVENT',
-        'BEGIN:VEVENT', 'DTSTART:20261209T090000Z', 'SUMMARY:Temps de déplacement', 'END:VEVENT',
-        'BEGIN:VEVENT', 'DTSTART:20261209T100000Z', 'DESCRIPTION:C', 'BEGIN:VALARM', 'DESCRIPTION:alarm', 'END:VALARM', 'END:VEVENT',
+        'BEGIN:VEVENT',
+        'DTSTART;TZID=Europe/Paris:20261208T100000',
+        'DTEND;TZID=Europe/Paris:20261208T120000',
+        'DESCRIPTION:A',
+        'END:VEVENT',
+        'BEGIN:VEVENT',
+        'DTSTART;VALUE=DATE:20261225',
+        'DESCRIPTION:Férié',
+        'END:VEVENT',
+        'BEGIN:VEVENT',
+        'DTSTART:20261209T080000Z',
+        'STATUS:CANCELLED',
+        'DESCRIPTION:B',
+        'END:VEVENT',
+        'BEGIN:VEVENT',
+        'DTSTART:20261209T090000Z',
+        'SUMMARY:Temps de déplacement',
+        'END:VEVENT',
+        'BEGIN:VEVENT',
+        'DTSTART:20261209T100000Z',
+        'DESCRIPTION:C',
+        'BEGIN:VALARM',
+        'DESCRIPTION:alarm',
+        'END:VALARM',
+        'END:VEVENT',
         'END:VCALENDAR',
       ].join('\n'),
       'Europe/Paris',
@@ -440,10 +519,17 @@ describe('ICS parser', () => {
 // =====================================================================================================
 describe('change detection', () => {
   const t0 = MON_10H;
-  const snap = (events: Ev[], at: number, stamp?: string) => toSnapshot(parseIcs(ics({ events, stamp }), 'Europe/Paris')!.events, at);
+  const snap = (events: Ev[], at: number, stamp?: string) =>
+    toSnapshot(parseIcs(ics({ events, stamp }), 'Europe/Paris')!.events, at);
 
   test('only DTSTAMP changed: no change', () => {
-    expect(sameOnSharedWindow(snap(classes(t0), t0), snap(classes(t0), t0 + 10 * MINUTE, '20261207T101010Z'), t0 + 10 * MINUTE)).toBe(true);
+    expect(
+      sameOnSharedWindow(
+        snap(classes(t0), t0),
+        snap(classes(t0), t0 + 10 * MINUTE, '20261207T101010Z'),
+        t0 + 10 * MINUTE,
+      ),
+    ).toBe(true);
   });
 
   test('the window moving forward is not a change', () => {
@@ -465,9 +551,22 @@ describe('change detection', () => {
     expect(sameOnSharedWindow(before, snap(moved, now), now)).toBe(false);
     expect(sameOnSharedWindow(before, snap(roomChanged, now), now)).toBe(false);
     expect(sameOnSharedWindow(before, snap(base.slice(1), now), now)).toBe(false);
-    expect(sameOnSharedWindow(before, snap([...base, { start: t0 + 20 * DAY, desc: 'Matière : EN PLUS' }], now), now)).toBe(false);
-    expect(sameOnSharedWindow(before, snap([...base, { start: t0 + 30 * DAY, desc: 'Matière : LOIN' }], now), now)).toBe(true);
-    expect(sameOnSharedWindow(before, snap(base.map((e, i) => (i === 4 ? { ...e, start: e.start + DAY } : e)), now), now)).toBe(true);
+    expect(
+      sameOnSharedWindow(before, snap([...base, { start: t0 + 20 * DAY, desc: 'Matière : EN PLUS' }], now), now),
+    ).toBe(false);
+    expect(
+      sameOnSharedWindow(before, snap([...base, { start: t0 + 30 * DAY, desc: 'Matière : LOIN' }], now), now),
+    ).toBe(true);
+    expect(
+      sameOnSharedWindow(
+        before,
+        snap(
+          base.map((e, i) => (i === 4 ? { ...e, start: e.start + DAY } : e)),
+          now,
+        ),
+        now,
+      ),
+    ).toBe(true);
     // The same class twice in a slot is not the same as once (multisets).
     expect(sameOnSharedWindow(before, snap([...base, base[2]!], now), now)).toBe(false);
   });
@@ -513,13 +612,22 @@ describe('API', () => {
     await bad(noHash, 'hash');
     await bad([1, 2], 'body');
     // 200 characters (counted as characters, not UTF-16 units) is fine.
-    expect((await h.post(subBody(hash, { texts: { ...TEXTS, changedBody: 'é'.repeat(199) + '😀' } }))).status).toBe(201);
+    expect((await h.post(subBody(hash, { texts: { ...TEXTS, changedBody: 'é'.repeat(199) + '😀' } }))).status).toBe(
+      201,
+    );
     expect(hitsFor(hash)).toBe(1); // invalid requests never reach the university
   });
 
   test('unconfigured platform → 422 platform', async () => {
     const h = setup({ fcm: null });
-    const res = await h.post(subBody(newHash(ics({ events: classes(MON_10H) })), { platform: 'android', pushToken: androidToken(), apnsEnv: undefined, bundleId: undefined }));
+    const res = await h.post(
+      subBody(newHash(ics({ events: classes(MON_10H) })), {
+        platform: 'android',
+        pushToken: androidToken(),
+        apnsEnv: undefined,
+        bundleId: undefined,
+      }),
+    );
     expect(res.status).toBe(422);
     expect(await res.json()).toEqual({ error: 'platform' });
   });
@@ -571,8 +679,21 @@ describe('API', () => {
     expect(out.secret).toMatch(/^[A-Za-z0-9_-]{43}$/);
     const row = h.subRow(out.id);
     expect(row.secret_sha256).toBe(createHash('sha256').update(out.secret).digest('hex'));
-    const dump = JSON.stringify([h.db.query('SELECT * FROM notify_subscriptions').all(), h.db.query('SELECT * FROM notify_feeds').all()]);
-    for (const secret of [hash, body.pushToken as string, out.secret, 'L1 INFORMATIQUE', 'INFORMATIQUE', 'RÉSEAUX', 'Matière', 'Salle']) expect(dump).not.toContain(secret);
+    const dump = JSON.stringify([
+      h.db.query('SELECT * FROM notify_subscriptions').all(),
+      h.db.query('SELECT * FROM notify_feeds').all(),
+    ]);
+    for (const secret of [
+      hash,
+      body.pushToken,
+      out.secret,
+      'L1 INFORMATIQUE',
+      'INFORMATIQUE',
+      'RÉSEAUX',
+      'Matière',
+      'Salle',
+    ])
+      expect(dump).not.toContain(secret);
     expect(h.feedRows()).toHaveLength(1);
   });
 
@@ -654,7 +775,9 @@ describe('API', () => {
     expect(hitsFor(hash)).toBe(4); // validation + 3 strikes, then it stops
     expect(h.feedRows()[0].state).toBe('dead');
     expect(h.subRow(id).status).toBe('refresh');
-    expect(h.sent.map((s) => s.msg)).toEqual([{ type: 'edt-refresh', title: TEXTS.refreshTitle, body: TEXTS.refreshBody }]);
+    expect(h.sent.map((s) => s.msg)).toEqual([
+      { type: 'edt-refresh', title: TEXTS.refreshTitle, body: TEXTS.refreshBody },
+    ]);
     await h.tickAt(h.clock.t + HOUR);
     expect(h.sent).toHaveLength(1);
 
@@ -782,7 +905,9 @@ describe('notifications', () => {
     expect(h.feedRows()[0].pending_json).not.toBeNull();
     expect(h.sent).toHaveLength(0);
     await h.tickAt(MON_10H + 44 * MINUTE);
-    expect(h.sent.map((s) => s.msg)).toEqual([{ type: 'edt-change', title: TEXTS.changedTitle, body: TEXTS.changedBody }]);
+    expect(h.sent.map((s) => s.msg)).toEqual([
+      { type: 'edt-change', title: TEXTS.changedTitle, body: TEXTS.changedBody },
+    ]);
     expect(h.subRow(id).change_due).toBe(0);
 
     // Flapping back and forth is never confirmed.
@@ -812,7 +937,9 @@ describe('notifications', () => {
     const h = setup();
     const hash = newHash(ics({ events: classes(MON_10H) }));
     await h.subscribe(hash);
-    feeds.set(hash, { body: ics({ events: [...classes(MON_10H), { start: MON_10H + 33 * DAY, desc: 'Matière : LOIN' }] }) });
+    feeds.set(hash, {
+      body: ics({ events: [...classes(MON_10H), { start: MON_10H + 33 * DAY, desc: 'Matière : LOIN' }] }),
+    });
     await h.tickAt(MON_10H + 11 * MINUTE);
     await h.tickAt(MON_10H + 22 * MINUTE);
     expect(h.feedRows()[0].pending_json).toBeNull();
@@ -1019,8 +1146,17 @@ describe('push (fake APNs and FCM servers)', () => {
   const rsa = generateKeyPairSync('rsa', { modulusLength: 2048 });
   const verifyJwt = (jwt: string, key: KeyObject, alg: 'ES256' | 'RS256') => {
     const [h, c, s] = jwt.split('.');
-    const ok = verify('sha256', Buffer.from(`${h}.${c}`), alg === 'ES256' ? { key, dsaEncoding: 'ieee-p1363' } : key, Buffer.from(s!, 'base64url'));
-    return { ok, header: JSON.parse(Buffer.from(h!, 'base64url').toString()), claims: JSON.parse(Buffer.from(c!, 'base64url').toString()) };
+    const ok = verify(
+      'sha256',
+      Buffer.from(`${h}.${c}`),
+      alg === 'ES256' ? { key, dsaEncoding: 'ieee-p1363' } : key,
+      Buffer.from(s!, 'base64url'),
+    );
+    return {
+      ok,
+      header: JSON.parse(Buffer.from(h!, 'base64url').toString()),
+      claims: JSON.parse(Buffer.from(c!, 'base64url').toString()),
+    };
   };
 
   // APNs over cleartext HTTP/2.
@@ -1028,7 +1164,8 @@ describe('push (fake APNs and FCM servers)', () => {
   const apnsServer = http2.createServer();
   apnsServer.on('stream', (stream: http2.ServerHttp2Stream, headers: http2.IncomingHttpHeaders) => {
     let data = '';
-    stream.on('data', (d) => (data += d));
+    stream.setEncoding('utf8');
+    stream.on('data', (d: string) => (data += d));
     stream.on('end', () => {
       apnsRequests.push({ headers, body: JSON.parse(data) });
       const token = String(headers[':path']).split('/').pop()!;
@@ -1059,7 +1196,11 @@ describe('push (fake APNs and FCM servers)', () => {
         tokenRequests++;
         const form = new URLSearchParams(await req.text());
         const jwt = verifyJwt(form.get('assertion')!, rsa.publicKey, 'RS256');
-        if (!jwt.ok || form.get('grant_type') !== 'urn:ietf:params:oauth:grant-type:jwt-bearer' || jwt.claims.iss !== 'push@demo.iam.gserviceaccount.com')
+        if (
+          !jwt.ok ||
+          form.get('grant_type') !== 'urn:ietf:params:oauth:grant-type:jwt-bearer' ||
+          jwt.claims.iss !== 'push@demo.iam.gserviceaccount.com'
+        )
           return Response.json({ error: 'invalid_grant' }, { status: 400 });
         expect(jwt.claims.scope).toBe('https://www.googleapis.com/auth/firebase.messaging');
         return Response.json({ access_token: 'access-1', expires_in: 3600 });
@@ -1069,9 +1210,29 @@ describe('push (fake APNs and FCM servers)', () => {
         fcmRequests.push({ auth: req.headers.get('authorization'), body });
         const token: string = body.message.token;
         if (token.startsWith('dead'))
-          return Response.json({ error: { code: 404, status: 'NOT_FOUND', details: [{ '@type': 'type.googleapis.com/google.firebase.fcm.v1.FcmError', errorCode: 'UNREGISTERED' }] } }, { status: 404 });
+          return Response.json(
+            {
+              error: {
+                code: 404,
+                status: 'NOT_FOUND',
+                details: [
+                  { '@type': 'type.googleapis.com/google.firebase.fcm.v1.FcmError', errorCode: 'UNREGISTERED' },
+                ],
+              },
+            },
+            { status: 404 },
+          );
         if (token.startsWith('badarg'))
-          return Response.json({ error: { code: 400, status: 'INVALID_ARGUMENT', message: 'The registration token is not a valid FCM registration token' } }, { status: 400 });
+          return Response.json(
+            {
+              error: {
+                code: 400,
+                status: 'INVALID_ARGUMENT',
+                message: 'The registration token is not a valid FCM registration token',
+              },
+            },
+            { status: 400 },
+          );
         if (token.startsWith('flaky') && !flaky.has(token)) {
           flaky.add(token);
           return Response.json({ error: { code: 503, status: 'UNAVAILABLE' } }, { status: 503 });
@@ -1091,19 +1252,23 @@ describe('push (fake APNs and FCM servers)', () => {
   afterAll(() => {
     for (const s of senders) s.close();
     apnsServer.close();
-    fcmServer.stop(true);
+    void fcmServer.stop(true);
   });
 
   const harness = () => {
     const apns = new Apns({
-      keyPem: ec.privateKey.export({ type: 'pkcs8', format: 'pem' }) as string,
+      keyPem: ec.privateKey.export({ type: 'pkcs8', format: 'pem' }),
       keyId: 'KEY1234567',
       teamId: 'TEAM123456',
       hosts: { production: apnsUrl, sandbox: apnsUrl },
       retryDelays: [0, 0],
     });
     const fcm = new Fcm({
-      serviceAccount: { project_id: 'demo-project', client_email: 'push@demo.iam.gserviceaccount.com', private_key: rsa.privateKey.export({ type: 'pkcs8', format: 'pem' }) as string },
+      serviceAccount: {
+        project_id: 'demo-project',
+        client_email: 'push@demo.iam.gserviceaccount.com',
+        private_key: rsa.privateKey.export({ type: 'pkcs8', format: 'pem' }),
+      },
       tokenUrl: `http://127.0.0.1:${fcmServer.port}/token`,
       sendBaseUrl: `http://127.0.0.1:${fcmServer.port}`,
       retryDelays: [0, 0],
@@ -1121,7 +1286,11 @@ describe('push (fake APNs and FCM servers)', () => {
     const ok = await h.subscribe(hash, { pushToken: token });
     const deadToken = `dead${iosToken().slice(4)}`;
     secretsSeen.add(deadToken);
-    const dead = await h.subscribe(newHash(ics({ events: classes(MON_10H) })), { pushToken: deadToken, apnsEnv: 'production', bundleId: 'com.geoffreygx.beacon-au' });
+    const dead = await h.subscribe(newHash(ics({ events: classes(MON_10H) })), {
+      pushToken: deadToken,
+      apnsEnv: 'production',
+      bundleId: 'com.geoffreygx.beacon-au',
+    });
     due(ok.id);
     due(dead.id);
     await h.engine.dispatch();
@@ -1133,7 +1302,11 @@ describe('push (fake APNs and FCM servers)', () => {
     expect(req.headers['apns-priority']).toBe('10');
     expect(req.headers['apns-collapse-id']).toBe('edt-change');
     expect(req.body).toEqual({
-      aps: { alert: { title: TEXTS.changedTitle, body: TEXTS.changedBody }, sound: 'default', 'thread-id': 'timetable' },
+      aps: {
+        alert: { title: TEXTS.changedTitle, body: TEXTS.changedBody },
+        sound: 'default',
+        'thread-id': 'timetable',
+      },
       type: 'edt-change',
     });
     expect(h.subRow(ok.id).change_due).toBe(0);
@@ -1143,7 +1316,7 @@ describe('push (fake APNs and FCM servers)', () => {
 
   test('APNs: a server that never answers times out (retry), it does not hang', async () => {
     const apns = new Apns({
-      keyPem: ec.privateKey.export({ type: 'pkcs8', format: 'pem' }) as string,
+      keyPem: ec.privateKey.export({ type: 'pkcs8', format: 'pem' }),
       keyId: 'KEY1234567',
       teamId: 'TEAM123456',
       hosts: { production: apnsUrl, sandbox: apnsUrl },
@@ -1162,7 +1335,12 @@ describe('push (fake APNs and FCM servers)', () => {
 
   test('FCM: OAuth (RS256, cached), payload, retry, dead tokens', async () => {
     const { h, due } = harness();
-    const android = (pushToken: string) => ({ platform: 'android', pushToken, apnsEnv: undefined, bundleId: undefined });
+    const android = (pushToken: string) => ({
+      platform: 'android',
+      pushToken,
+      apnsEnv: undefined,
+      bundleId: undefined,
+    });
     const token = androidToken();
     const subs = {
       ok: await h.subscribe(newHash(ics({ events: classes(MON_10H) })), android(token)),

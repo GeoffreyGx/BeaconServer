@@ -89,7 +89,7 @@ export class Apns implements PushSender {
       try {
         req = this.session(origin).request({ ':method': 'POST', ':path': path, ...headers });
       } catch (e) {
-        reject(e);
+        reject(e instanceof Error ? e : new Error(String(e)));
         return;
       }
       let status = 0;
@@ -149,11 +149,18 @@ export class Apns implements PushSender {
       if (res.status === 200) return 'ok';
       let reason = '';
       try {
-        reason = String(JSON.parse(res.body).reason ?? '');
+        const parsed = (JSON.parse(res.body) as { reason?: unknown }).reason;
+        if (typeof parsed === 'string') reason = parsed;
       } catch {
         // no JSON body
       }
-      if (res.status === 410 || reason === 'Unregistered' || reason === 'BadDeviceToken' || reason === 'DeviceTokenNotForTopic') return 'dead';
+      if (
+        res.status === 410 ||
+        reason === 'Unregistered' ||
+        reason === 'BadDeviceToken' ||
+        reason === 'DeviceTokenNotForTopic'
+      )
+        return 'dead';
       if (res.status === 403 && (reason === 'ExpiredProviderToken' || reason === 'InvalidProviderToken') && !renewed) {
         renewed = true;
         this.token(true);
@@ -189,7 +196,15 @@ const FCM_BASE_URL = 'https://fcm.googleapis.com';
 const FCM_SCOPE = 'https://www.googleapis.com/auth/firebase.messaging';
 
 export function readServiceAccount(path: string): ServiceAccount {
-  const sa = JSON.parse(readFileSync(path, 'utf8'));
+  let sa: Partial<Record<keyof ServiceAccount, unknown>> | null;
+  try {
+    sa = JSON.parse(readFileSync(path, 'utf8')) as typeof sa;
+  } catch (e) {
+    // Neither the parser's message nor the error as cause: they can quote part of the private key.
+    // eslint-disable-next-line preserve-caught-error
+    if (e instanceof SyntaxError) throw new Error('FCM_SERVICE_ACCOUNT: not a JSON file');
+    throw e;
+  }
   for (const k of ['project_id', 'client_email', 'private_key'] as const) {
     if (typeof sa?.[k] !== 'string' || !sa[k]) throw new Error(`FCM_SERVICE_ACCOUNT: missing "${k}"`);
   }
@@ -223,7 +238,13 @@ export class Fcm implements PushSender {
     const iat = Math.floor(now / 1000);
     const header = b64url(JSON.stringify({ alg: 'RS256', typ: 'JWT' }));
     const claims = b64url(
-      JSON.stringify({ iss: this.opts.serviceAccount.client_email, scope: FCM_SCOPE, aud: this.tokenUrl, iat, exp: iat + 3600 }),
+      JSON.stringify({
+        iss: this.opts.serviceAccount.client_email,
+        scope: FCM_SCOPE,
+        aud: this.tokenUrl,
+        iat,
+        exp: iat + 3600,
+      }),
     );
     const sig = sign('sha256', Buffer.from(`${header}.${claims}`), this.key);
     const res = await fetch(this.tokenUrl, {

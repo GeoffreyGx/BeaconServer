@@ -77,7 +77,10 @@ export class Upstream {
     this.gate = new Gate(Math.max(1, opts.concurrency), opts.minSpacingMs);
   }
 
-  fetchFeed(hash: string, validators: { etag?: string | null; lastModified?: string | null } = {}): Promise<FetchResult> {
+  fetchFeed(
+    hash: string,
+    validators: { etag?: string | null; lastModified?: string | null } = {},
+  ): Promise<FetchResult> {
     return this.gate.run(async () => {
       // Checked once our turn comes: the watchdog may have tripped while we waited.
       if (this.opts.isPaused()) return { kind: 'paused' } as const;
@@ -88,7 +91,10 @@ export class Upstream {
     });
   }
 
-  private async request(hash: string, validators: { etag?: string | null; lastModified?: string | null }): Promise<FetchResult> {
+  private async request(
+    hash: string,
+    validators: { etag?: string | null; lastModified?: string | null },
+  ): Promise<FetchResult> {
     const headers: Record<string, string> = { 'User-Agent': this.opts.userAgent, Accept: 'text/calendar, */*;q=0.5' };
     if (validators.etag) headers['If-None-Match'] = validators.etag;
     if (validators.lastModified) headers['If-Modified-Since'] = validators.lastModified;
@@ -109,7 +115,7 @@ export class Upstream {
       }
       const text = await readCapped(res, this.opts.maxBytes ?? 5 * 1024 * 1024);
       if (text === null) return { kind: 'error', status: 200 };
-      if (!/^﻿?\s*BEGIN:VCALENDAR/i.test(text)) return { kind: 'gone', status: 200 };
+      if (!/^\uFEFF?\s*BEGIN:VCALENDAR/i.test(text)) return { kind: 'gone', status: 200 };
       return { kind: 'ok', text, etag: res.headers.get('etag'), lastModified: res.headers.get('last-modified') };
     } catch {
       return { kind: 'error', status: null };

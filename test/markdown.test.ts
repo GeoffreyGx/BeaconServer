@@ -3,7 +3,9 @@ import { renderMarkdown, renderText } from '../src/lib/markdown';
 
 describe('markdown', () => {
   test('renders the common blocks', () => {
-    const html = renderMarkdown('# Title\n\nSome **bold** and *it*.\n\n- a\n  - nested\n- b\n\n1. one\n2. two\n\n| A | B |\n|---|--:|\n| 1 | 2 |\n\n> quote\n\n---');
+    const html = renderMarkdown(
+      '# Title\n\nSome **bold** and *it*.\n\n- a\n  - nested\n- b\n\n1. one\n2. two\n\n| A | B |\n|---|--:|\n| 1 | 2 |\n\n> quote\n\n---',
+    );
     expect(html).toContain('<h1>Title</h1>');
     expect(html).toContain('<p>Some <strong>bold</strong> and <em>it</em>.</p>');
     expect(html).toContain('<ul><li>a\n<ul><li>nested</li></ul></li><li>b</li></ul>');

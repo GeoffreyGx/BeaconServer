@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, test } from 'bun:test';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -41,6 +41,50 @@ describe('auth', () => {
     const res = await app.request('/admin/api/content/meta', { method: 'PUT', headers: { cookie }, body: '{}' });
     expect(res.status).toBe(403);
   });
+
+  test('behind a proxy, a forged X-Forwarded-For does not get around the login limit', async () => {
+    const proxied = createApp(modules, { db, config: { ...config, trustProxy: 1 } });
+    const login = (forged: string) =>
+      proxied.request('/admin/api/login', {
+        method: 'POST',
+        // The client sent the first address; our proxy appended the real one.
+        headers: { 'x-forwarded-for': `${forged}, 203.0.113.7` },
+        body: JSON.stringify({ password: 'nope' }),
+      });
+    for (let i = 0; i < 10; i++) expect((await login(`198.51.100.${i}`)).status).toBe(401);
+    expect((await login('198.51.100.99')).status).toBe(429);
+  });
+
+  test('the session cookie is Secure over HTTPS, as told by a trusted proxy or PUBLIC_URL', async () => {
+    const loginOn = async (overrides: Partial<typeof config>, headers: Record<string, string> = {}) => {
+      const a = createApp(modules, { db, config: { ...config, ...overrides } });
+      const res = await a.request('/admin/api/login', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ password: 'test-password' }),
+      });
+      return res.headers.get('set-cookie')!;
+    };
+    expect(await loginOn({ trustProxy: 0, publicUrl: '' }, { 'x-forwarded-proto': 'https' })).not.toContain('Secure');
+    expect(await loginOn({ trustProxy: 1, publicUrl: '' }, { 'x-forwarded-proto': 'https' })).toContain('Secure');
+    expect(await loginOn({ trustProxy: 0, publicUrl: 'https://beacon.example' })).toContain('Secure');
+  });
+
+  test('a signed-in admin sees the IP the server reads for them', async () => {
+    expect(await (await app.request('/admin/api/session')).json()).toEqual({ loggedIn: false });
+    expect(await (await admin('/session')).json()).toEqual({ loggedIn: true, ip: 'unknown' });
+  });
+});
+
+describe('public API', () => {
+  test('refuses large request bodies', async () => {
+    const res = await app.request('/v1/analytics/ping', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'content-length': String(100 * 1024) },
+      body: 'x'.repeat(100 * 1024),
+    });
+    expect(res.status).toBe(413);
+  });
 });
 
 describe('content', () => {
@@ -56,11 +100,48 @@ describe('content', () => {
     const file = await app.request(entry.url);
     expect(await file.text()).toBe('{"a":1}');
     expect(file.headers.get('cache-control')).toContain('immutable');
-    const again = await app.request('/v1/content/files/news.json', { headers: { 'if-none-match': file.headers.get('etag')! } });
+    const again = await app.request('/v1/content/files/news.json', {
+      headers: { 'if-none-match': file.headers.get('etag')! },
+    });
     expect(again.status).toBe(304);
   });
   test('rejects path traversal', async () => {
     expect((await admin('/content/files/..%2Fsession-secret')).status).toBe(400);
+  });
+
+  test('HTML files are sandboxed, and a weakened ETag still revalidates', async () => {
+    expect((await admin('/content/files/page.html', { method: 'PUT', body: '<script>alert(1)</script>' })).status).toBe(
+      200,
+    );
+    for (const res of [await app.request('/v1/content/files/page.html'), await admin('/content/files/page.html')]) {
+      expect(res.headers.get('content-security-policy')).toStartWith('sandbox;');
+      expect(res.headers.get('x-content-type-options')).toBe('nosniff');
+    }
+    const etag = (await app.request('/v1/content/files/page.html')).headers.get('etag')!;
+    // Cloudflare turns "x" into W/"x" when it compresses.
+    const again = await app.request('/v1/content/files/page.html', { headers: { 'if-none-match': `W/${etag}` } });
+    expect(again.status).toBe(304);
+  });
+
+  test('refuses files over 10 MB before reading them', async () => {
+    const res = await admin('/content/files/big.bin', {
+      method: 'PUT',
+      headers: { 'content-length': String(11 * 1024 * 1024) },
+      body: new Uint8Array(11 * 1024 * 1024),
+    });
+    expect(res.status).toBe(413);
+  });
+
+  test('never lists temporary files', async () => {
+    writeFileSync(join(config.dataDir, 'content', '.news.json.0000.tmp'), 'half-written');
+    const manifest: any = await (await app.request('/v1/content/manifest.json')).json();
+    expect(Object.keys(manifest.files).some((n) => n.endsWith('.tmp'))).toBe(false);
+    expect(readdirSync(join(config.dataDir, 'content')).filter((n) => n.endsWith('.tmp'))).toEqual([
+      '.news.json.0000.tmp',
+    ]);
+    expect((await admin('/content/files/news.json', { method: 'PUT', body: '{"a":2}' })).status).toBe(200);
+    // A write leaves no temporary file of its own.
+    expect(readdirSync(join(config.dataDir, 'content')).filter((n) => n.endsWith('.tmp'))).toHaveLength(1);
   });
 });
 
@@ -154,11 +235,25 @@ describe('legal', () => {
 
   test('validates uploads', async () => {
     expect((await upload('cookies', 'x')).status).toBe(404);
+    expect((await admin('/legal/cookies/versions/1')).status).toBe(404);
+    expect((await upload('terms', '<script>alert(1)</script>', 'text/html')).status).toBe(201);
+    expect((await admin('/legal/terms/versions/1')).headers.get('content-security-policy')).toStartWith('sandbox;');
+    expect((await admin('/legal/cookies/versions/1', { method: 'DELETE' })).status).toBe(404);
     expect((await upload('terms', 'x', 'application/zip')).status).toBe(415);
     expect((await upload('terms', 'not a pdf', 'application/pdf')).status).toBe(400);
     expect((await upload('terms', '')).status).toBe(400);
-    expect((await app.request('/admin/api/legal/terms', { method: 'POST', headers: { cookie, 'content-type': 'text/plain' }, body: 'x' })).status).toBe(403);
+    expect(
+      (
+        await app.request('/admin/api/legal/terms', {
+          method: 'POST',
+          headers: { cookie, 'content-type': 'text/plain' },
+          body: 'x',
+        })
+      ).status,
+    ).toBe(403);
     expect((await upload('terms', '%PDF-1.7 …', 'application/pdf')).status).toBe(201);
+    // The dashboard itself keeps its own policy.
+    expect((await app.request('/admin/')).headers.get('content-security-policy')).toContain("script-src 'self'");
     expect((await app.request('/v1/legal/terms')).headers.get('content-type')).toBe('application/pdf');
     // A PDF has no HTML rendering: ?format=html serves it as is.
     expect((await app.request('/v1/legal/terms?format=html')).headers.get('content-type')).toBe('application/pdf');
