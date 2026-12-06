@@ -164,3 +164,14 @@ describe('legal', () => {
     expect((await app.request('/v1/legal/terms?format=html')).headers.get('content-type')).toBe('application/pdf');
   });
 });
+
+describe('notify', () => {
+  test('is off by default (NOTIFY_ENABLED=0)', async () => {
+    const res = await app.request('/v1/notify/subscriptions', { method: 'POST', body: '{}' });
+    expect(res.status).toBe(503);
+    expect(await res.json()).toEqual({ error: 'disabled' });
+    const summary: any = await (await admin('/notify/summary')).json();
+    expect(summary.enabled).toBe(false);
+    expect(summary.subscriptions.total).toBe(0);
+  });
+});

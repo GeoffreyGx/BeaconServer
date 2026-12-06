@@ -31,6 +31,9 @@ DATA_DIR=./demo-data ADMIN_PASSWORD=demo-password bun dev
 | GET | `/v1/legal/:doc` | current `privacy` or `terms` document (404 until one is uploaded); `X-Legal-Version` header |
 | GET | `/v1/legal/:doc/versions/:version` | a specific version, cacheable forever |
 | | `…?format=html` | on both routes above: Markdown / text rendered as a standalone, mobile-friendly web page (HTML and PDF are served as uploaded); `?format=raw` is the default |
+| POST | `/v1/notify/subscriptions` | `{ platform: 'ios'\|'android', pushToken, apnsEnv?, bundleId?, hash, lang, texts: { changedTitle, changedBody, refreshTitle, refreshBody }, appVersion }` → 201 `{ id, secret, status }` (5 / hour / IP) |
+| PUT | `/v1/notify/subscriptions/:id` | `Authorization: Bearer <secret>`, any subset of the fields above (`{}` = heartbeat) → 200 `{ status: 'active'\|'refresh' }` |
+| DELETE | `/v1/notify/subscriptions/:id` | `Authorization: Bearer <secret>` → 204 (PUT + DELETE: 60 / hour / IP) |
 
 Manifest example:
 
@@ -70,6 +73,43 @@ Dashboard numbers:
 
 "Days" are counted in `TIME_ZONE` (default Europe/Paris).
 
+## Timetable notifications (`notify`)
+
+Off until `NOTIFY_ENABLED=1` (all `/v1/notify` routes answer `503 { error: 'disabled' }`, except
+DELETE, and nothing is polled). Turn it on only with the university's agreement.
+
+The app sends the **hash** of one timetable's ICS export; the server builds the URL itself
+(`https://edt-api.univ-avignon.fr/api/exportAgenda/tdoption/<hash>`; the hash must match
+`NOTIFY_HASH_PATTERN`, by default `def50200` + 64–4088 lowercase hex digits: real hashes are 176
+characters, a new one at every login, old ones keep working) and downloads it once before accepting
+the subscription. Subscriptions whose timetable has the same name (from `X-WR-CALDESC`) **and** the
+same classes share one *feed*, polled once: every 10 min Monday–Friday 7:00–20:00, hourly otherwise
+(±20 %), at most `NOTIFY_CONCURRENCY` requests at a time and 250 ms apart, 15 s timeout, backoff up
+to 6 h on errors, `If-None-Match` / `If-Modified-Since` if the export ever gives validators (it
+currently doesn't: every poll is a full download, ~150 KB for a semester, and nothing relies on a
+304). Every other hash of a feed is re-checked once a day and split off if it diverges twice. If more than half the requests of the last 10 min fail
+(or on a 429), all polling stops for 30 min. The dashboard can pause it too.
+
+A change (a class added, removed or moved within the next 4 weeks, holidays and travel times left
+out) must be seen on 2 polls in a row; it's then pushed (APNs / FCM directly, the texts the app
+sent), at most once per 30 min per subscription, never between 22:00 and 7:00 (sent at 7:00).
+
+Errors: `400 { error: 'invalid', field }`, `401` bad secret, `404` unknown id, `422 { error: 'platform' }`
+(APNs / FCM not configured), `422 { error: 'feed' }` (404, not an ICS, no `X-WR-CALDESC`),
+`502 { error: 'upstream' }` (university unreachable), `503 { error: 'full' | 'paused' | 'disabled' }`.
+
+`status: 'refresh'`: the subscription's timetable has no working link left (validity ended,
+from `X-CALEND` like the app, `X-WR-CALDESC`'s French date only as a fallback; or the export
+answers 404 / not-an-ICS 3 times in a row, with no other hash to fall back on). One
+`edt-refresh` push is sent; the app should send a new `hash` with PUT. A new device token replaces
+the subscription that had it (one subscription per device).
+
+Stored: per feed, sha256 of the name and `{ start, end, sha256(title) }` of the next 4 weeks; per
+subscription, the hash and push token encrypted with AES-256-GCM (key in `DATA_DIR/notify-key`),
+sha256 of the secret, platform, APNs env / bundle id, language, texts, app version, dates. Never
+logged: hashes, tokens, secrets, export URLs. Deleted on DELETE, dead push token, 60 days without
+a PUT, 30 days in `refresh`; feeds without subscriptions go with them.
+
 ## Dashboard
 
 `/admin` — sign in with `ADMIN_PASSWORD` (signed `HttpOnly` / `SameSite=Strict` cookie, 7 days;
@@ -78,7 +118,9 @@ platform shares, each exportable as CSV for the selected range via
 `GET /admin/api/analytics/export.csv?kind=daily|versions|platforms&days=30`) and Content (edit, create, upload, delete files; edit the manifest `meta`). JSON
 files are validated before saving. Legal (upload the privacy policy and terms of use as Markdown,
 text, HTML or PDF; each upload is a new version, old ones stay at their own URL, so the app can
-record which version a user accepted). Plain HTML/CSS/JS in `admin/`, no build step.
+record which version a user accepted). Notifications (subscriptions by platform and status, feeds,
+requests to the university and pushes over 24 h, pause state, a pause switch: counts only). Plain
+HTML/CSS/JS in `admin/`, no build step.
 
 Changing `ADMIN_PASSWORD` (or deleting `DATA_DIR/session-secret`) signs every session out.
 
@@ -106,7 +148,9 @@ Add a tab in `admin/index.html` + `admin/app.js` for its UI.
 See `.env.example`: `ADMIN_PASSWORD` (required, ≥ 8 chars), `PORT`, `DATA_DIR` (database,
 session secret, `content/`, `manifest-meta.json`), `TIME_ZONE`, `RETENTION_DAYS`, `TRUST_PROXY`
 (set to 1 behind a reverse proxy so rate limiting uses `X-Forwarded-For`), `PUBLIC_URL` (absolute
-URLs in the manifest).
+URLs in the manifest). Notifications: `NOTIFY_ENABLED`, `NOTIFY_HASH_PATTERN`, `NOTIFY_CONCURRENCY`,
+`NOTIFY_MAX_SUBSCRIPTIONS`, `NOTIFY_IOS_BUNDLE_IDS`, `APNS_KEY_P8` / `APNS_KEY_ID` / `APNS_TEAM_ID`,
+`FCM_SERVICE_ACCOUNT` (in Docker, mount the key files read-only and point these paths at them).
 
 ## Deploying
 

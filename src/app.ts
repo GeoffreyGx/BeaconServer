@@ -30,7 +30,7 @@ export function createApp(modules: Module[], ctx: ModuleContext) {
 
   // ---- Public API -------------------------------------------------------------------------
   const v1 = new Hono<Env>();
-  v1.use('*', cors({ origin: '*', allowMethods: ['GET', 'POST', 'DELETE'] }));
+  v1.use('*', cors({ origin: '*', allowMethods: ['GET', 'POST', 'PUT', 'DELETE'] }));
   for (const mod of modules) {
     if (!mod.public) continue;
     const sub = new Hono<Env>();

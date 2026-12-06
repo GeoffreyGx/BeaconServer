@@ -15,6 +15,18 @@ if (adminPassword.length < 8) {
   throw new Error('ADMIN_PASSWORD must be set (at least 8 characters). See .env.example.');
 }
 
+const list = (name: string, fallback: string) =>
+  (process.env[name] ?? fallback).split(',').map((s) => s.trim()).filter(Boolean);
+
+// The export hash looks like a defuse/php-encryption ciphertext: 'def50200' + lowercase hex
+// (176 characters seen), a new one at every login.
+const hashPattern = process.env.NOTIFY_HASH_PATTERN || '^def50200[0-9a-f]{64,4088}$';
+try {
+  new RegExp(hashPattern);
+} catch {
+  throw new Error(`NOTIFY_HASH_PATTERN is not a valid regular expression: "${hashPattern}"`);
+}
+
 const dataDir = resolve(process.env.DATA_DIR || './data');
 mkdirSync(dataDir, { recursive: true });
 
@@ -26,6 +38,18 @@ export const config = {
   retentionDays: int('RETENTION_DAYS', 400),
   trustProxy: process.env.TRUST_PROXY === '1',
   publicUrl: (process.env.PUBLIC_URL ?? '').replace(/\/+$/, ''),
+  /** Push notifications for timetable changes (src/modules/notify). Off until NOTIFY_ENABLED=1. */
+  notify: {
+    enabled: process.env.NOTIFY_ENABLED === '1',
+    hashPattern,
+    concurrency: Math.max(1, int('NOTIFY_CONCURRENCY', 4)),
+    maxSubscriptions: int('NOTIFY_MAX_SUBSCRIPTIONS', 5000),
+    iosBundleIds: list('NOTIFY_IOS_BUNDLE_IDS', 'com.geoffreygx.beacon-au,com.geoffreygx.beacon-au.dev'),
+    apnsKeyP8: process.env.APNS_KEY_P8 ?? '',
+    apnsKeyId: process.env.APNS_KEY_ID ?? '',
+    apnsTeamId: process.env.APNS_TEAM_ID ?? '',
+    fcmServiceAccount: process.env.FCM_SERVICE_ACCOUNT ?? '',
+  },
 };
 
 export type Config = typeof config;

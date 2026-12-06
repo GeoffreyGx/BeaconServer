@@ -5,13 +5,14 @@ student app for **Université d'Avignon** (timetable, free rooms, buses, Crous, 
 The app talks to the university services directly; this server only provides what those services
 can't: content and analytics that the maintainer controls.
 
-It does three things:
+It does four things:
 
 1. **Content**: static files (news, announcements, config…) plus a manifest the app polls to know
    what changed. `meta` in the manifest is free-form JSON (min app version, announcements, feature flags).
 2. **Anonymous analytics**: at most one ping a day per install (random install ID, app version/build,
    platform, OS version), so the maintainer can see active users and version/platform shares.
-3. **Admin dashboard** at `/admin` (password-protected) to read the stats and edit the content.
+3. **Timetable-change notifications** (`notify`, off by default): polls ICS exports, pushes via APNs / FCM.
+4. **Admin dashboard** at `/admin` (password-protected) to read the stats and edit the content.
 
 Stack: **Bun + [Hono](https://hono.dev) + SQLite (`bun:sqlite`)**, no other runtime dependency. The
 dashboard is plain HTML/CSS/JS in `admin/`, with no build step.
@@ -60,12 +61,13 @@ src/modules/index.ts     list of enabled modules
 src/modules/content/     manifest + files, ETags
 src/modules/analytics/   ping, opt-out, dashboard summary
 src/modules/legal/       privacy policy / terms uploads, versioned, ?format=html pages
+src/modules/notify/      timetable-change push notifications: ICS polling, APNs / FCM (off unless NOTIFY_ENABLED=1)
 src/lib/auth.ts          admin login, signed session cookie, X-Beacon-Admin check
 src/lib/rateLimit.ts     in-memory per-IP rate limiting
 src/lib/markdown.ts      small, escape-first Markdown → HTML renderer (legal pages)
 admin/                   dashboard (index.html, app.js, style.css)
 scripts/seed-demo.ts     fake analytics data
-test/                    API tests (api.test.ts) and renderer tests (markdown.test.ts)
+test/                    API tests (api.test.ts), renderer tests (markdown.test.ts), notify tests (notify.test.ts, local fake servers only)
 ```
 
 ## Conventions

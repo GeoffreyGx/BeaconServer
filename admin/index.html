@@ -27,6 +27,7 @@
         <button role="tab" data-tab="overview" aria-selected="true">Overview</button>
         <button role="tab" data-tab="content" aria-selected="false">Content</button>
         <button role="tab" data-tab="legal" aria-selected="false">Legal</button>
+        <button role="tab" data-tab="notify" aria-selected="false">Notifications</button>
       </nav>
       <button id="logout" class="ghost">Sign out</button>
     </header>
@@ -108,6 +109,20 @@
       </div>
       <p class="muted">Each upload publishes a new version (Markdown, plain text, HTML or PDF, max 5 MB). Older versions stay available at their own URL.</p>
       <div class="grid2" id="legal-docs"></div>
+    </main>
+
+    <!-- Notifications -->
+    <main id="tab-notify" class="page" hidden>
+      <div class="toolbar">
+        <h2>Timetable notifications</h2>
+        <div class="actions">
+          <button id="notify-refresh" class="ghost">Refresh</button>
+          <button id="notify-pause" class="ghost">Pause polling</button>
+        </div>
+      </div>
+      <p id="notify-banner" class="status" role="status"></p>
+      <section class="tiles" id="notify-tiles"></section>
+      <p class="muted">Counts only: hashes, push tokens and timetable names are never shown (nor stored in readable form).</p>
     </main>
   </div>
 

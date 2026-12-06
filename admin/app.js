@@ -64,8 +64,10 @@ document.querySelectorAll('[data-tab]').forEach((btn) =>
     $('#tab-overview').hidden = btn.dataset.tab !== 'overview';
     $('#tab-content').hidden = btn.dataset.tab !== 'content';
     $('#tab-legal').hidden = btn.dataset.tab !== 'legal';
+    $('#tab-notify').hidden = btn.dataset.tab !== 'notify';
     if (btn.dataset.tab === 'content') loadFiles();
     else if (btn.dataset.tab === 'legal') loadLegal();
+    else if (btn.dataset.tab === 'notify') loadNotify();
     else loadOverview();
   }),
 );
@@ -504,6 +506,59 @@ async function deleteLegal(doc, version) {
     alert(err.message);
   }
 }
+
+// ---- Notifications ------------------------------------------------------------------------
+let notifyPaused = false;
+const fmtWhen = (ms) => (ms ? new Date(ms).toLocaleString() : 'never');
+
+async function loadNotify() {
+  try {
+    const s = await getJson('/notify/summary');
+    notifyPaused = s.pause.admin;
+    $('#notify-pause').textContent = s.pause.admin ? 'Resume polling' : 'Pause polling';
+    $('#notify-pause').disabled = !s.enabled;
+    const banner = $('#notify-banner');
+    if (!s.enabled) {
+      banner.textContent = 'Disabled (NOTIFY_ENABLED=0): the API answers 503 and nothing is polled.';
+      banner.className = 'status';
+    } else if (s.pause.paused) {
+      banner.textContent = `Polling paused: ${s.pause.reason ?? ''}${s.pause.autoUntil ? ` (until ${new Date(s.pause.autoUntil).toLocaleTimeString()})` : ''}`;
+      banner.className = 'status err';
+    } else {
+      banner.textContent = 'Polling on.';
+      banner.className = 'status ok';
+    }
+    const sub = s.subscriptions;
+    const platforms = `iOS ${fmt.format(sub.ios.active + sub.ios.refresh)}${s.configured.ios ? '' : ' (APNs off)'} · Android ${fmt.format(sub.android.active + sub.android.refresh)}${s.configured.android ? '' : ' (FCM off)'}`;
+    const tiles = [
+      ['Subscriptions', sub.total, platforms],
+      ['Active', sub.ios.active + sub.android.active, `iOS ${fmt.format(sub.ios.active)} · Android ${fmt.format(sub.android.active)}`],
+      ['Waiting for a new link', sub.ios.refresh + sub.android.refresh, 'Status "refresh"'],
+      ['Timetables polled', s.feeds.ok, `${fmt.format(s.feeds.dead)} without a working link`],
+      ['Requests · 24 h', s.requests24h.total, `${fmtPct(100 * s.requests24h.errorRate)} errors (${fmt.format(s.requests24h.failed)})`],
+      ['Pushes · 24 h', s.pushes24h.sent, `${fmt.format(s.pushes24h.failed)} failed`],
+    ];
+    $('#notify-tiles').innerHTML =
+      tiles
+        .map(([label, value, sub]) => `<div class="card tile"><div class="label">${esc(label)}</div><div class="value">${fmt.format(value)}</div><div class="sub">${esc(sub)}</div></div>`)
+        .join('') +
+      `<div class="card tile"><div class="label">Last successful poll</div><div class="sub">${esc(fmtWhen(s.lastOkPollAt))}</div></div>`;
+  } catch (err) {
+    $('#notify-tiles').innerHTML = `<p class="error">${esc(err.message)}</p>`;
+  }
+}
+
+$('#notify-refresh').addEventListener('click', loadNotify);
+$('#notify-pause').addEventListener('click', async () => {
+  const pause = !notifyPaused;
+  if (pause && !confirm('Pause all requests to the university? Notifications stop until you resume.')) return;
+  try {
+    await api('/notify/pause', { method: 'PUT', body: { paused: pause } });
+  } catch (err) {
+    alert(err.message);
+  }
+  loadNotify();
+});
 
 // ---- Boot ---------------------------------------------------------------------------------
 fetch('/admin/api/session', { credentials: 'same-origin' })

@@ -1,0 +1,140 @@
+// Push notifications for timetable changes ("instant" mode in the app).
+//
+// The app sends the hash of one timetable's ICS export (the server builds the URL itself:
+// https://edt-api.univ-avignon.fr/api/exportAgenda/tdoption/<hash>), a push token and the
+// notification texts, already translated. The server polls the export (once per timetable, however
+// many subscribers), and when a class of the next 4 weeks changes (confirmed on 2 polls in a row),
+// sends a generic push through APNs or FCM directly. No account: a subscription is opened by a
+// secret only the device knows (only its sha256 is stored). Off until NOTIFY_ENABLED=1.
+//
+// Stored: per timetable, start/end/sha256(title) of the next 4 weeks' classes and sha256(name);
+// per subscription, the hash and push token encrypted (AES-256-GCM, DATA_DIR/notify-key), platform,
+// APNs env / bundle id, language, texts, app version, dates. Never logged: hashes, tokens, secrets,
+// URLs. Deleted on DELETE, dead token, 60 days without a heartbeat, 30 days in 'refresh'.
+//
+// Public (503 { error: 'disabled' } while NOTIFY_ENABLED=0, except DELETE):
+//   POST   /v1/notify/subscriptions      { platform: 'ios'|'android', pushToken, apnsEnv?, bundleId?, hash, lang,
+//                                           texts: { changedTitle, changedBody, refreshTitle, refreshBody }, appVersion }
+//          → 201 { id, secret, status: 'active'|'refresh' }
+//          400 { error: 'invalid', field } · 422 { error: 'platform' | 'feed' } · 502 { error: 'upstream' }
+//          503 { error: 'full' | 'paused' | 'disabled' } · 429 (5 / hour / IP)
+//   PUT    /v1/notify/subscriptions/:id  Authorization: Bearer <secret>; any subset of the fields above, {} = heartbeat
+//          → 200 { status: 'active'|'refresh' } · 400 · 401 · 404 · 422 · 502 · 503
+//   DELETE /v1/notify/subscriptions/:id  Authorization: Bearer <secret> → 204 · 401 · 404
+//          PUT + DELETE: 60 / hour / IP
+// Admin:
+//   GET    /admin/api/notify/summary     counts, requests / pushes over 24 h, pause state (no hash, token or name)
+//   PUT    /admin/api/notify/pause       { paused: boolean } (false also lifts the watchdog's 30-min pause)
+import { readFileSync } from 'node:fs';
+import type { Context } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
+import { createMiddleware } from 'hono/factory';
+import type { Config } from '../../config';
+import { rateLimit } from '../../lib/rateLimit';
+import type { Env, Module, ModuleContext } from '../../module';
+import { FEED_BASE_URL, MIGRATIONS, NotifyEngine, type ApiResult, type NotifyOptions } from './engine';
+import { Apns, Fcm, readServiceAccount, type PushSender } from './push';
+import { HOUR } from './time';
+
+function serverVersion() {
+  try {
+    return String(JSON.parse(readFileSync(new URL('../../../package.json', import.meta.url), 'utf8')).version ?? '1');
+  } catch {
+    return '1';
+  }
+}
+
+/** Push senders from the configured key files; a platform whose config is missing or broken is off. */
+function sendersFromConfig(n: Config['notify']): { apns: PushSender | null; fcm: PushSender | null } {
+  let apns: PushSender | null = null;
+  let fcm: PushSender | null = null;
+  if (n.apnsKeyP8 && n.apnsKeyId && n.apnsTeamId) {
+    try {
+      apns = new Apns({ keyPem: readFileSync(n.apnsKeyP8, 'utf8'), keyId: n.apnsKeyId, teamId: n.apnsTeamId });
+    } catch (e) {
+      console.error(`[notify] APNs disabled: ${e instanceof Error ? e.message : e}`);
+    }
+  }
+  if (n.fcmServiceAccount) {
+    try {
+      fcm = new Fcm({ serviceAccount: readServiceAccount(n.fcmServiceAccount) });
+    } catch (e) {
+      console.error(`[notify] FCM disabled: ${e instanceof Error ? e.message : e}`);
+    }
+  }
+  return { apns, fcm };
+}
+
+export type NotifyModuleOptions = Partial<NotifyOptions> & { timers?: boolean };
+export type NotifyModule = Module & { engine(ctx: ModuleContext): NotifyEngine };
+
+const bearer = (c: Context) => /^Bearer\s+(\S+)$/i.exec(c.req.header('authorization') ?? '')?.[1] ?? null;
+const reply = (c: Context, r: ApiResult) => (r.body === null ? c.body(null, r.status as 204) : c.json(r.body, r.status as 200));
+
+export function notifyModule(overrides: NotifyModuleOptions = {}): NotifyModule {
+  let engine: NotifyEngine | null = null;
+  const get = ({ db, config }: ModuleContext) => {
+    if (engine) return engine;
+    const n = config.notify;
+    const enabled = overrides.enabled ?? n.enabled;
+    const senders = 'apns' in overrides || 'fcm' in overrides || !enabled ? { apns: null, fcm: null } : sendersFromConfig(n);
+    engine = new NotifyEngine(db, {
+      enabled,
+      hashPattern: new RegExp(n.hashPattern),
+      concurrency: n.concurrency,
+      maxSubscriptions: n.maxSubscriptions,
+      iosBundleIds: n.iosBundleIds,
+      timeZone: config.timeZone,
+      dataDir: config.dataDir,
+      userAgent: `BeaconServer/${serverVersion()}`,
+      feedBaseUrl: FEED_BASE_URL,
+      minSpacingMs: 250,
+      timeoutMs: 15_000,
+      now: Date.now,
+      random: Math.random,
+      ...senders,
+      ...overrides,
+    });
+    return engine;
+  };
+
+  return {
+    name: 'notify',
+    migrations: MIGRATIONS,
+    engine: get,
+
+    start(ctx) {
+      if (overrides.timers !== false) get(ctx).start();
+    },
+
+    public(app, ctx) {
+      const e = get(ctx);
+      const disabled = createMiddleware<Env>(async (c, next) => {
+        if (!e.enabled) return c.json({ error: 'disabled' }, 503);
+        await next();
+      });
+      const createLimit = rateLimit({ limit: 5, windowMs: HOUR });
+      const manageLimit = rateLimit({ limit: 60, windowMs: HOUR });
+      const limitBody = bodyLimit({ maxSize: 16 * 1024, onError: (c) => c.json({ error: 'invalid', field: 'body' }, 413) });
+      const json = (c: Context) => c.req.json().catch(() => null);
+
+      app.post('/subscriptions', disabled, createLimit, limitBody, async (c) => reply(c, await e.subscribe(await json(c))));
+      app.put('/subscriptions/:id', disabled, manageLimit, limitBody, async (c) =>
+        reply(c, await e.update(c.req.param('id'), bearer(c), await json(c))),
+      );
+      // Works even while disabled: deleting must always be possible.
+      app.delete('/subscriptions/:id', manageLimit, (c) => reply(c, e.remove(c.req.param('id'), bearer(c))));
+    },
+
+    admin(app, ctx) {
+      const e = get(ctx);
+      app.get('/summary', (c) => c.json(e.summary()));
+      app.put('/pause', async (c) => {
+        const body = (await c.req.json().catch(() => null)) as { paused?: unknown } | null;
+        if (typeof body?.paused !== 'boolean') return c.json({ error: 'Expected { paused: boolean }' }, 400);
+        e.setAdminPause(body.paused);
+        return c.json({ ok: true, pause: e.pauseState() });
+      });
+    },
+  };
+}
