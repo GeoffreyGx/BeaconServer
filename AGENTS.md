@@ -86,6 +86,10 @@ test/                    API tests (api.test.ts), renderer tests (markdown.test.
 Docker image (`docker build -t beacon-server .`), data in the `/data` volume, behind HTTPS with
 `TRUST_PROXY=1`. Details in the README.
 
+**Releases come from `package.json`**: pushing a new `"version"` to `main` publishes images
+`1.2.3` / `1.2` / `1` / `latest` and creates the `v1.2.3` tag and GitHub release. Only bump it when
+the maintainer asks for a release.
+
 ## License
 
 PolyForm Noncommercial 1.0.0 (`LICENSE.md`), same as the app.

@@ -172,9 +172,18 @@ mounts `./keys` read-only in the container; the files must be readable by its us
 ## Deploying
 
 Every push to `main` builds a multi-arch image (amd64 + arm64) and publishes it to
-`ghcr.io/geoffreygx/beaconserver` (tags `latest`, `main`, `sha-<commit>`; a `v1.2.3` tag also
-publishes `1.2.3` and `1.2`). See `.github/workflows/docker.yml`. Pull requests are tested and built,
-not published.
+`ghcr.io/geoffreygx/beaconserver`. See `.github/workflows/docker.yml`.
+
+| Tag | Points to |
+|---|---|
+| `latest` | the newest release |
+| `1.2.3`, `1.2`, `1` | a release, its newest patch, its newest minor |
+| `main`, `sha-<commit>` | every push to `main` (for testing; not releases) |
+
+**Releasing:** bump `"version"` in `package.json` (semver) and push to `main`. When that version has
+no `v…` tag yet, CI publishes the version tags and `latest`, then creates the `v1.2.3` git tag and a
+GitHub release. A pre-release (`1.3.0-beta.1`) only gets its own tag, never `latest`. Pull requests
+are tested and built, not published.
 
 ```bash
 docker run -d -p 3000:3000 -v beacon-data:/data -e ADMIN_PASSWORD=… -e TRUST_PROXY=1 ghcr.io/geoffreygx/beaconserver:latest
