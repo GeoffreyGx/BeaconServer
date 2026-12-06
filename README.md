@@ -145,12 +145,29 @@ Add a tab in `admin/index.html` + `admin/app.js` for its UI.
 
 ## Configuration
 
-See `.env.example`: `ADMIN_PASSWORD` (required, ≥ 8 chars), `PORT`, `DATA_DIR` (database,
-session secret, `content/`, `manifest-meta.json`), `TIME_ZONE`, `RETENTION_DAYS`, `TRUST_PROXY`
-(set to 1 behind a reverse proxy so rate limiting uses `X-Forwarded-For`), `PUBLIC_URL` (absolute
-URLs in the manifest). Notifications: `NOTIFY_ENABLED`, `NOTIFY_HASH_PATTERN`, `NOTIFY_CONCURRENCY`,
-`NOTIFY_MAX_SUBSCRIPTIONS`, `NOTIFY_IOS_BUNDLE_IDS`, `APNS_KEY_P8` / `APNS_KEY_ID` / `APNS_TEAM_ID`,
-`FCM_SERVICE_ACCOUNT` (in Docker, mount the key files read-only and point these paths at them).
+Environment variables (`.env`, see `.env.example`):
+
+| Variable | Default | |
+|---|---|---|
+| `ADMIN_PASSWORD` | (required) | dashboard password, 8+ characters |
+| `PORT` | `3000` | |
+| `DATA_DIR` | `./data` | database, session secret, `content/`, `manifest-meta.json`, `notify-key` |
+| `TIME_ZONE` | `Europe/Paris` | how "days" are counted (analytics, notification cadence and quiet hours) |
+| `RETENTION_DAYS` | `400` | how long daily activity rows are kept |
+| `TRUST_PROXY` | `0` | `1` behind a reverse proxy, so rate limiting reads `X-Forwarded-For` |
+| `PUBLIC_URL` | empty | base of the manifest's file URLs, e.g. `https://api.example.com` (empty = relative) |
+| `NOTIFY_ENABLED` | `0` | `1` turns timetable notifications on (only with the university's agreement) |
+| `NOTIFY_HASH_PATTERN` | `^def50200[0-9a-f]{64,4088}$` | accepted format of the ICS export hash |
+| `NOTIFY_CONCURRENCY` | `4` | max simultaneous requests to the university (always 250 ms apart) |
+| `NOTIFY_MAX_SUBSCRIPTIONS` | `5000` | total cap (`503 { error: 'full' }` beyond) |
+| `NOTIFY_IOS_BUNDLE_IDS` | `com.geoffreygx.beacon-au,com.geoffreygx.beacon-au.dev` | iOS apps allowed as APNs topic (first = default) |
+| `APNS_KEY_P8`, `APNS_KEY_ID`, `APNS_TEAM_ID` | empty | APNs key file, its key ID, your team ID (iOS refused without them) |
+| `FCM_SERVICE_ACCOUNT` | empty | Firebase service account JSON file (Android refused without it) |
+
+Keep the push key files in `./keys` (gitignored, kept out of the Docker build) and give their paths
+relative to the repo root, e.g. `APNS_KEY_P8=./keys/AuthKey_ABC123.p8`: the same paths work for
+`bun dev` and in the Compose example, which mounts `./keys` read-only at `/app/keys` (the container
+runs from `/app`). The files must be readable by the container's user (`chmod 644 keys/*`).
 
 ## Deploying
 
@@ -181,7 +198,7 @@ docker compose logs -f beacon
 docker compose pull && docker compose up -d   # update to the latest image
 ```
 
-The example binds to `127.0.0.1:3000` (`BEACON_PORT` changes the host port) and uses the same
+The example binds to `127.0.0.1:3000` (edit `ports` in your `compose.yaml` to change it) and uses the same
 `beacon-data` volume as `docker run`. The image has a healthcheck on `/health`.
 
 Put it behind HTTPS (Caddy, nginx, a PaaS…). Back up the `/data` volume. Run from the repo root

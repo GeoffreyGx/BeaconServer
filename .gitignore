@@ -8,3 +8,15 @@ node_modules
 /demo-data
 /compose.yaml
 /compose.override.yaml
+
+# Push credentials (APNS_KEY_P8, FCM_SERVICE_ACCOUNT): never commit them.
+*.p8
+*.p12
+*.pem
+*.key
+*.cer
+*.crt
+*-firebase-adminsdk-*.json
+*service-account*.json
+/secrets/
+/keys/

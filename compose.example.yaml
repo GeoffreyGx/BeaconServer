@@ -1,34 +1,23 @@
-# Docker Compose example for the Beacon server.
-#
-#   cp compose.example.yaml compose.yaml
-#   cp .env.example .env        # set ADMIN_PASSWORD (≥ 8 chars), PUBLIC_URL, TRUST_PROXY=1 behind a proxy
+# Beacon server with Docker Compose (see the README, Deploying):
+#   cp compose.example.yaml compose.yaml && cp .env.example .env   # then edit .env
 #   docker compose up -d
-#
-# It runs the image published by CI on ghcr.io. Update with `docker compose pull && docker compose up -d`.
-# To build from this checkout instead, uncomment `build: .` and run `docker compose up -d --build`.
-#
-# The server listens on 127.0.0.1:3000 only: put a reverse proxy with HTTPS in front of it
-# (Caddy, nginx, Traefik…) and set TRUST_PROXY=1 in .env.
 
 services:
   beacon:
-    # `latest` follows main; pin a release (e.g. :1.2) or a commit (:sha-a17f4ed) for stable deploys.
-    image: ghcr.io/geoffreygx/beaconserver:latest
-    # build: .
+    image: ghcr.io/geoffreygx/beaconserver:latest  # or pin a version, e.g. :1.2
+    # build: .                                      # to build from this checkout instead
     restart: unless-stopped
     init: true
     env_file: .env
-    environment:
-      # Fixed inside the container, whatever .env says (it's written for `bun dev`).
+    environment:  # fixed in the container, whatever .env says
       DATA_DIR: /data
       PORT: "3000"
     ports:
-      # Change to "3000:3000" to expose it on every interface (not recommended without HTTPS).
-      - "127.0.0.1:${BEACON_PORT:-3000}:3000"
+      - "127.0.0.1:3000:3000"  # localhost only: put an HTTPS reverse proxy in front
     volumes:
       - beacon-data:/data
+      - ./keys:/app/keys:ro  # push keys (APNS_KEY_P8, FCM_SERVICE_ACCOUNT)
 
 volumes:
   beacon-data:
-    # Fixed name (no project prefix), the same volume as the `docker run` command in the README.
-    name: beacon-data
+    name: beacon-data  # same volume as `docker run` in the README

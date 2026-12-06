@@ -5,3 +5,14 @@ demo-data
 .git
 test
 compose*.yaml
+# Push credentials: never in the build context (mounted at run time instead).
+keys
+secrets
+*.p8
+*.p12
+*.pem
+*.key
+*.cer
+*.crt
+*-firebase-adminsdk-*.json
+*service-account*.json
