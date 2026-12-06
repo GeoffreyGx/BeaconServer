@@ -30,6 +30,7 @@ async function api(path, { method = 'GET', body, raw } = {}) {
   return res;
 }
 const getJson = async (path) => (await api(path)).json();
+const getJsonPost = async (path, body) => (await api(path, { method: 'POST', body })).json();
 
 // ---- Session ------------------------------------------------------------------------------
 function showLogin() {
@@ -569,6 +570,7 @@ const fmtWhen = (ms) => (ms ? new Date(ms).toLocaleString() : 'never');
 async function loadNotify() {
   try {
     const s = await getJson('/notify/summary');
+    fillTestForm(s);
     notifyPaused = s.pause.admin;
     $('#notify-pause').textContent = s.pause.admin ? 'Resume polling' : 'Pause polling';
     $('#notify-pause').disabled = !s.enabled;
@@ -624,6 +626,73 @@ $('#notify-pause').addEventListener('click', async () => {
     alert(err.message);
   }
   loadNotify();
+});
+
+// ---- Test notification -------------------------------------------------------------------
+const TEST_TEXTS = {
+  'edt-change': ['Emploi du temps modifié', 'Notification de test : un cours a changé.'],
+  'edt-refresh': ['Reconnecte-toi à Beacon', 'Notification de test : le lien de ton emploi du temps a expiré.'],
+};
+const RESULTS = {
+  ok: ['Delivered to Apple / Google: it should show on the device.', 'ok'],
+  dead: ['This token is invalid or no longer registered (or not for this app / environment).', 'err'],
+  retry: ['No answer, or a temporary error: try again in a moment.', 'err'],
+  error: ['Refused.', 'err'],
+};
+const testForm = $('#test-push-form');
+// Through `elements`: a form's own properties (title…) could shadow its fields.
+const field = (name) => testForm.elements.namedItem(name);
+
+function syncTestForm() {
+  const ios = field('platform').value === 'ios';
+  for (const el of testForm.querySelectorAll('[data-ios]')) el.hidden = !ios;
+  const [title, body] = TEST_TEXTS[field('type').value];
+  field('title').value = title;
+  field('body').value = body;
+}
+field('platform').addEventListener('change', syncTestForm);
+field('type').addEventListener('change', syncTestForm);
+syncTestForm();
+
+/** Called by loadNotify with the summary: which apps and platforms can be tested. */
+function fillTestForm(s) {
+  const current = field('bundleId').value;
+  field('bundleId').innerHTML = s.iosBundleIds.map((id) => `<option>${esc(id)}</option>`).join('');
+  if (s.iosBundleIds.includes(current)) field('bundleId').value = current;
+  for (const opt of field('platform').options) {
+    const on = s.configured[opt.value];
+    opt.textContent = `${opt.value === 'ios' ? 'iOS' : 'Android'}${on ? '' : ' (not configured)'}`;
+  }
+}
+
+testForm.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const status = $('#test-push-status');
+  const button = testForm.querySelector('button[type="submit"]');
+  const f = Object.fromEntries(new FormData(testForm));
+  const ios = f.platform === 'ios';
+  const body = {
+    platform: f.platform,
+    pushToken: f.pushToken,
+    type: f.type,
+    title: f.title,
+    body: f.body,
+    ...(ios ? { bundleId: f.bundleId, apnsEnv: f.apnsEnv } : {}),
+  };
+  button.disabled = true;
+  status.className = 'status';
+  status.textContent = 'Sending…';
+  try {
+    const r = await getJsonPost('/notify/test-push', body);
+    const [text, cls] = RESULTS[r.result] ?? [r.result, 'err'];
+    status.textContent = `${text}${r.detail ? ` (${r.detail})` : ''}`;
+    status.className = `status ${cls}`;
+  } catch (err) {
+    status.textContent = err.message;
+    status.className = 'status err';
+  } finally {
+    button.disabled = false;
+  }
 });
 
 // ---- Boot ---------------------------------------------------------------------------------

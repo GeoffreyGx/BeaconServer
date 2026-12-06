@@ -120,7 +120,10 @@ platform shares, each exportable as CSV for the selected range via
 files are validated before saving. Legal (upload the privacy policy and terms of use as Markdown,
 text, HTML or PDF; each upload is a new version, old ones stay at their own URL, so the app can
 record which version a user accepted). Notifications (subscriptions by platform and status, feeds,
-requests to the university and pushes over 24 h, pause state, a pause switch: counts only). The
+requests to the university and pushes over 24 h, pause state, a pause switch: counts only; and a
+**test notification** form: paste a device's push token and it gets one notification through
+APNs / FCM, with Apple's or Google's answer shown, nothing stored; it works while `NOTIFY_ENABLED=0`,
+to check the keys before going live). The
 top bar shows your IP as the server reads it, to check `TRUST_PROXY`. Plain HTML/CSS/JS in
 `admin/`, no build step.
 

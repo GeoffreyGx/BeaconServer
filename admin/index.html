@@ -138,6 +138,49 @@
         </div>
         <p id="notify-banner" class="status" role="status"></p>
         <section class="tiles" id="notify-tiles"></section>
+        <section class="card">
+          <div class="card-head"><h3>Send a test notification</h3></div>
+          <form id="test-push-form" class="form-grid">
+            <label
+              >Platform
+              <select name="platform">
+                <option value="ios">iOS</option>
+                <option value="android">Android</option>
+              </select>
+            </label>
+            <label data-ios
+              >App
+              <select name="bundleId"></select>
+            </label>
+            <label data-ios
+              >APNs environment
+              <select name="apnsEnv">
+                <option value="sandbox">Sandbox (development build)</option>
+                <option value="production">Production (TestFlight, App Store)</option>
+              </select>
+            </label>
+            <label
+              >Type
+              <select name="type">
+                <option value="edt-change">Timetable changed (edt-change)</option>
+                <option value="edt-refresh">Link expired (edt-refresh)</option>
+              </select>
+            </label>
+            <label class="wide"
+              >Device push token
+              <input name="pushToken" type="text" required autocomplete="off" spellcheck="false" />
+            </label>
+            <label class="wide">Title <input name="title" type="text" maxlength="200" required /></label>
+            <label class="wide">Body <input name="body" type="text" maxlength="200" required /></label>
+            <div class="wide form-actions">
+              <button type="submit" class="primary">Send test notification</button>
+              <p id="test-push-status" class="status" role="status"></p>
+            </div>
+          </form>
+          <p class="muted">
+            Sent once, to this device only, through APNs / FCM like a real notification. Nothing is stored or logged.
+          </p>
+        </section>
         <p class="muted">
           Counts only: hashes, push tokens and timetable names are never shown (nor stored in readable form).
         </p>

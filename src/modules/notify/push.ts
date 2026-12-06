@@ -14,7 +14,8 @@ export type PushTarget =
 export type PushResult = 'ok' | 'dead' | 'retry' | 'error';
 
 export interface PushSender {
-  send(target: PushTarget, msg: PushMessage): Promise<PushResult>;
+  /** `report`, if given, receives Apple's / Google's last answer (e.g. "HTTP 400 BadDeviceToken"), never a token. */
+  send(target: PushTarget, msg: PushMessage, report?: (detail: string) => void): Promise<PushResult>;
   close(): void;
 }
 
@@ -117,7 +118,7 @@ export class Apns implements PushSender {
     });
   }
 
-  async send(target: PushTarget, msg: PushMessage): Promise<PushResult> {
+  async send(target: PushTarget, msg: PushMessage, report?: (detail: string) => void): Promise<PushResult> {
     if (target.platform !== 'ios') return 'error';
     const origin = this.hosts[target.apnsEnv];
     const payload = JSON.stringify({
@@ -141,11 +142,13 @@ export class Apns implements PushSender {
           },
           payload,
         );
-      } catch {
+      } catch (e) {
+        report?.(`no answer from APNs (${e instanceof Error ? e.message : 'connection failed'})`);
         this.sessions.get(origin)?.destroy();
         this.sessions.delete(origin);
         return 'retry';
       }
+      report?.(`HTTP ${res.status}`);
       if (res.status === 200) return 'ok';
       let reason = '';
       try {
@@ -154,6 +157,7 @@ export class Apns implements PushSender {
       } catch {
         // no JSON body
       }
+      report?.(`HTTP ${res.status} ${reason}`.trim());
       if (
         res.status === 410 ||
         reason === 'Unregistered' ||
@@ -263,7 +267,7 @@ export class Fcm implements PushSender {
     return this.access.token;
   }
 
-  async send(target: PushTarget, msg: PushMessage): Promise<PushResult> {
+  async send(target: PushTarget, msg: PushMessage, report?: (detail: string) => void): Promise<PushResult> {
     if (target.platform !== 'android') return 'error';
     const payload = JSON.stringify({
       message: {
@@ -285,13 +289,17 @@ export class Fcm implements PushSender {
         });
       } catch (e) {
         if (e instanceof Error && e.message.startsWith('OAuth')) console.warn(`[notify] FCM: ${e.message}`);
+        report?.(`no answer from FCM (${e instanceof Error ? e.message : 'connection failed'})`);
         return 'retry';
       }
+      report?.(`HTTP ${res.status}`);
       if (res.ok) {
         await res.body?.cancel();
         return 'ok';
       }
       const err = ((await res.json().catch(() => null)) as { error?: FcmError } | null)?.error;
+      const codes = (err?.details ?? []).map((d) => d.errorCode).filter(Boolean);
+      report?.([`HTTP ${res.status}`, err?.status, ...codes, err?.message].filter(Boolean).join(' '));
       if (isDeadToken(res.status, err)) return 'dead';
       if (res.status === 401 && !renewed) {
         renewed = true;

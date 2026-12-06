@@ -23,7 +23,16 @@ import { nameDigest, parseSnapshot, sameOnSharedWindow, toSnapshot, type Snapsho
 import { DAY, HOUR, MINUTE, isQuietHours, pollInterval } from './time';
 import { Upstream, Watchdog } from './upstream';
 import type { Feed, Sub } from './schema';
-import { completeFields, ID_RE, parseFields, REQUIRED, SECRET_RE, type Fields, type Texts } from './validate';
+import {
+  completeFields,
+  ID_RE,
+  parseFields,
+  parseTestPush,
+  REQUIRED,
+  SECRET_RE,
+  type Fields,
+  type Texts,
+} from './validate';
 
 export const FEED_BASE_URL = 'https://edt-api.univ-avignon.fr/api/exportAgenda/tdoption/';
 
@@ -822,6 +831,26 @@ export class NotifyEngine {
 
   // ---- Dashboard --------------------------------------------------------------------------------
 
+  /**
+   * Sends one notification to one device, as the dispatcher would, and returns Apple's / Google's
+   * answer. Works while notify is disabled (to check the keys first); stores and logs nothing.
+   */
+  async testPush(body: unknown): Promise<ApiResult> {
+    const parsed = parseTestPush(body, this.o.iosBundleIds);
+    if ('invalid' in parsed) return fail(400, `Invalid ${parsed.invalid}`);
+    const sender = this.sender(parsed.target.platform);
+    if (!sender) {
+      const missing =
+        parsed.target.platform === 'ios'
+          ? 'APNs is not configured (APNS_KEY_P8, APNS_KEY_ID, APNS_TEAM_ID and NOTIFY_IOS_BUNDLE_IDS)'
+          : 'FCM is not configured (FCM_SERVICE_ACCOUNT)';
+      return fail(422, missing);
+    }
+    let detail = '';
+    const result = await sender.send(parsed.target, parsed.msg, (d) => (detail = d));
+    return { status: 200, body: { result, detail } };
+  }
+
   summary() {
     const now = this.o.now();
     const subs = this.db
@@ -845,6 +874,7 @@ export class NotifyEngine {
     return {
       enabled: this.enabled,
       configured: { ios: !!this.sender('ios'), android: !!this.sender('android') },
+      iosBundleIds: this.o.iosBundleIds,
       subscriptions: {
         total: subs.reduce((n, r) => n + r.n, 0),
         ios: { active: count('ios', 'active'), refresh: count('ios', 'refresh') },

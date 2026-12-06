@@ -1314,6 +1314,68 @@ describe('push (fake APNs and FCM servers)', () => {
     expect(h.engine.summary().pushes24h).toEqual({ sent: 1, failed: 1 });
   });
 
+  test("dashboard test notification: one push, Apple's / Google's answer, nothing stored", async () => {
+    const { h } = harness();
+    const msg = { type: 'edt-refresh', title: 'Test', body: 'Hello' };
+    const iosOk = iosToken();
+    const iosDead = `dead${iosToken().slice(4)}`;
+    for (const t of [iosOk, iosDead]) secretsSeen.add(t);
+
+    // Pasted the way Xcode prints it.
+    const sent = await h.engine.testPush({
+      platform: 'ios',
+      pushToken: `<${iosOk.slice(0, 8)} ${iosOk.slice(8)}>`,
+      bundleId: 'com.geoffreygx.beacon-au',
+      apnsEnv: 'sandbox',
+      ...msg,
+    });
+    expect(sent).toEqual({ status: 200, body: { result: 'ok', detail: 'HTTP 200' } });
+    const req = apnsRequests.find((r) => r.headers[':path'] === `/3/device/${iosOk}`)!;
+    expect(req.headers['apns-topic']).toBe('com.geoffreygx.beacon-au');
+    expect(req.body.type).toBe('edt-refresh');
+    expect(req.body.aps.alert).toEqual({ title: 'Test', body: 'Hello' });
+
+    const dead = await h.engine.testPush({ platform: 'ios', pushToken: iosDead, apnsEnv: 'production', ...msg });
+    expect(dead.body).toEqual({ result: 'dead', detail: 'HTTP 410 Unregistered' });
+
+    const android = await h.engine.testPush({ platform: 'android', pushToken: androidToken('badarg'), ...msg });
+    expect(android.body).toEqual({
+      result: 'dead',
+      detail: 'HTTP 400 INVALID_ARGUMENT The registration token is not a valid FCM registration token',
+    });
+    expect((await h.engine.testPush({ platform: 'android', pushToken: androidToken('fine'), ...msg })).body).toEqual({
+      result: 'ok',
+      detail: 'HTTP 200',
+    });
+
+    // Nothing stored, not counted as a real push.
+    expect(h.db.query('SELECT COUNT(*) AS n FROM notify_subscriptions').get()).toEqual({ n: 0 });
+    expect(h.engine.summary().pushes24h).toEqual({ sent: 0, failed: 0 });
+  });
+
+  test('dashboard test notification: validation, unconfigured platform, admin route', async () => {
+    const h = setup({ apns: null });
+    const msg = {
+      platform: 'ios',
+      pushToken: iosToken(),
+      apnsEnv: 'sandbox',
+      type: 'edt-change',
+      title: 'T',
+      body: 'B',
+    };
+    const send = (patch: Record<string, unknown>) => h.engine.testPush({ ...msg, ...patch });
+    expect((await send({})).status).toBe(422);
+    expect((await send({ platform: 'android', pushToken: 'short' })).body).toEqual({ error: 'Invalid pushToken' });
+    expect((await send({ bundleId: 'com.other.app' })).body).toEqual({ error: 'Invalid bundleId' });
+    expect((await send({ type: 'other' })).body).toEqual({ error: 'Invalid type' });
+    expect((await send({ title: 'a\u0000b' })).body).toEqual({ error: 'Invalid title' });
+    expect((await send({ body: 'x'.repeat(201) })).body).toEqual({ error: 'Invalid body' });
+    expect((await h.engine.testPush(null)).status).toBe(400);
+    // Admin only.
+    const res = await h.app.request('/admin/api/notify/test-push', { method: 'POST', body: JSON.stringify(msg) });
+    expect(res.status).toBe(401);
+  });
+
   test('APNs: a server that never answers times out (retry), it does not hang', async () => {
     const apns = new Apns({
       keyPem: ec.privateKey.export({ type: 'pkcs8', format: 'pem' }),
@@ -1334,6 +1396,7 @@ describe('push (fake APNs and FCM servers)', () => {
   });
 
   test('FCM: OAuth (RS256, cached), payload, retry, dead tokens', async () => {
+    const tokenRequestsBefore = tokenRequests;
     const { h, due } = harness();
     const android = (pushToken: string) => ({
       platform: 'android',
@@ -1351,7 +1414,7 @@ describe('push (fake APNs and FCM servers)', () => {
     for (const s of Object.values(subs)) due(s.id);
     await h.engine.dispatch();
 
-    expect(tokenRequests).toBe(1);
+    expect(tokenRequests - tokenRequestsBefore).toBe(1);
     const req = fcmRequests.find((r) => r.body.message.token === token)!;
     expect(req.auth).toBe('Bearer access-1');
     expect(req.body).toEqual({

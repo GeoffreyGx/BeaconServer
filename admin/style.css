@@ -161,6 +161,14 @@ input[type='text'] {
   border-radius: 8px;
   background: var(--page);
 }
+select {
+  font: inherit;
+  color: inherit;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--page);
+}
 
 .card {
   background: var(--surface);
@@ -536,4 +544,34 @@ textarea {
 }
 .table-wrap td .button + button {
   margin-left: 4px;
+}
+
+/* Test notification form */
+.form-grid {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+}
+.form-grid label {
+  display: grid;
+  gap: 4px;
+  color: var(--text-2);
+  font-size: 13px;
+}
+.form-grid label[hidden] {
+  display: none;
+}
+.form-grid .wide {
+  grid-column: 1 / -1;
+}
+.form-grid input,
+.form-grid select {
+  color: var(--text);
+  font-size: 14px;
+}
+.form-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
 }

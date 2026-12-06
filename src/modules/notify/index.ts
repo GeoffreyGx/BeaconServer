@@ -25,6 +25,8 @@
 // Admin:
 //   GET    /admin/api/notify/summary     counts, requests / pushes over 24 h, pause state (no hash, token or name)
 //   PUT    /admin/api/notify/pause       { paused: boolean } (false also lifts the watchdog's 30-min pause)
+//   POST   /admin/api/notify/test-push   { platform, pushToken, bundleId?, apnsEnv, type, title, body }
+//          → { result: ok | dead | retry | error, detail } — one push to one device, nothing stored
 import { readFileSync } from 'node:fs';
 import type { Context } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
@@ -84,8 +86,8 @@ export function notifyModule(overrides: NotifyModuleOptions = {}): NotifyModule 
     if (engine) return engine;
     const n = config.notify;
     const enabled = overrides.enabled ?? n.enabled;
-    const senders =
-      'apns' in overrides || 'fcm' in overrides || !enabled ? { apns: null, fcm: null } : sendersFromConfig(n);
+    // Keys load even while disabled, so the dashboard's test notification can check them first.
+    const senders = 'apns' in overrides || 'fcm' in overrides ? { apns: null, fcm: null } : sendersFromConfig(n);
     if (senders.apns && !(overrides.iosBundleIds ?? n.iosBundleIds).length) {
       console.warn('[notify] APNs key set but NOTIFY_IOS_BUNDLE_IDS is empty: iOS subscriptions are refused');
     }
@@ -155,6 +157,7 @@ export function notifyModule(overrides: NotifyModuleOptions = {}): NotifyModule 
         e.setAdminPause(body.paused);
         return c.json({ ok: true, pause: e.pauseState() });
       });
+      app.post('/test-push', async (c) => reply(c, await e.testPush(await c.req.json().catch(() => null))));
     },
   };
 }

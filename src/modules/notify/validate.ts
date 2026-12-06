@@ -1,5 +1,6 @@
-// Validation of the public API's input (POST / PUT /v1/notify/subscriptions): lengths, formats,
-// allow-lists. Nothing here touches the database or the network.
+// Validation of the public API's input (POST / PUT /v1/notify/subscriptions) and of the dashboard's
+// test notification: lengths, formats, allow-lists. Nothing here touches the database or the network.
+import type { PushMessage, PushTarget } from './push';
 
 export type Texts = { changedTitle: string; changedBody: string; refreshTitle: string; refreshBody: string };
 export type Fields = {
@@ -84,4 +85,29 @@ export function completeFields(f: Partial<Fields>, iosBundleIds: string[]): { fi
   const bundleId = f.bundleId ?? iosBundleIds[0] ?? null;
   if (bundleId && !iosBundleIds.includes(bundleId)) return { invalid: 'bundleId' };
   return { fields: { ...(f as Fields), apnsEnv: f.apnsEnv ?? 'production', bundleId } };
+}
+
+/** A test notification sent from the dashboard: one device, nothing stored. */
+export type TestPush = { target: PushTarget; msg: PushMessage };
+
+export function parseTestPush(body: unknown, iosBundleIds: string[]): TestPush | { invalid: string } {
+  if (typeof body !== 'object' || body === null || Array.isArray(body)) return { invalid: 'body' };
+  const b = body as Record<string, unknown>;
+  const text = (v: unknown) => typeof v === 'string' && v.trim() !== '' && [...v].length <= 200 && !CONTROL_RE.test(v);
+  if (b.type !== 'edt-change' && b.type !== 'edt-refresh') return { invalid: 'type' };
+  if (!text(b.title)) return { invalid: 'title' };
+  if (!text(b.body)) return { invalid: 'body' };
+  const msg: PushMessage = { type: b.type, title: b.title as string, body: b.body as string };
+  // Tokens are often copied with spaces or Xcode's <…> around them.
+  const token = typeof b.pushToken === 'string' ? b.pushToken.replace(/[\s<>]/g, '') : '';
+  if (b.platform === 'android') {
+    if (!FCM_TOKEN_RE.test(token)) return { invalid: 'pushToken' };
+    return { target: { platform: 'android', token }, msg };
+  }
+  if (b.platform !== 'ios') return { invalid: 'platform' };
+  if (!APNS_TOKEN_RE.test(token)) return { invalid: 'pushToken' };
+  const bundleId = b.bundleId ?? iosBundleIds[0];
+  if (typeof bundleId !== 'string' || !iosBundleIds.includes(bundleId)) return { invalid: 'bundleId' };
+  if (b.apnsEnv !== 'production' && b.apnsEnv !== 'sandbox') return { invalid: 'apnsEnv' };
+  return { target: { platform: 'ios', token, apnsEnv: b.apnsEnv, bundleId }, msg };
 }
