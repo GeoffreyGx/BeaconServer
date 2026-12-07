@@ -548,12 +548,16 @@ textarea {
 
 /* Test notification form */
 .form-grid {
-  display: grid;
+  display: flex;
+  flex-wrap: wrap;
   gap: 12px;
-  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
 }
-.form-grid label {
-  display: grid;
+/* Fields share the row and wrap below 180 px; min-width: 0 lets a select with a long option shrink. */
+.form-grid > label {
+  flex: 1 1 180px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
   gap: 4px;
   color: var(--text-2);
   font-size: 13px;
@@ -561,11 +565,13 @@ textarea {
 .form-grid label[hidden] {
   display: none;
 }
-.form-grid .wide {
-  grid-column: 1 / -1;
+.form-grid > .wide {
+  flex-basis: 100%;
 }
 .form-grid input,
 .form-grid select {
+  width: 100%;
+  min-width: 0;
   color: var(--text);
   font-size: 14px;
 }
