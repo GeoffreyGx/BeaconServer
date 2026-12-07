@@ -134,6 +134,12 @@ export class NotifyEngine {
     return this.o.fcm;
   }
 
+  /** What the app may offer (GET /v1/notify): on, and the platforms the server can push to. */
+  availability(): { enabled: boolean; platforms: ('ios' | 'android')[] } {
+    if (!this.enabled) return { enabled: false, platforms: [] };
+    return { enabled: true, platforms: (['ios', 'android'] as const).filter((p) => this.sender(p)) };
+  }
+
   // ---- Readable info (detailed pushes) ----------------------------------------------------------
 
   private readInfo(feed: Pick<Feed, 'id' | 'details_enc'>): InfoMap | null {

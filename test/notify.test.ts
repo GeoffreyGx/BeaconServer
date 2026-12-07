@@ -589,6 +589,14 @@ describe('API', () => {
     expect(hits.length).toBe(before);
   });
 
+  test('GET /v1/notify says whether instant mode can be offered, and on which platforms', async () => {
+    const get = async (h: ReturnType<typeof setup>) => (await h.app.request('/v1/notify')).json();
+    expect(await get(setup())).toEqual({ enabled: true, platforms: ['ios', 'android'] });
+    expect(await get(setup({ enabled: false }))).toEqual({ enabled: false, platforms: [] });
+    expect(await get(setup({ apns: null }))).toEqual({ enabled: true, platforms: ['android'] });
+    expect(await get(setup({ iosBundleIds: [] }))).toEqual({ enabled: true, platforms: ['android'] });
+  });
+
   test('validation', async () => {
     const h = setup();
     const hash = newHash(ics({ events: classes(MON_10H) }));

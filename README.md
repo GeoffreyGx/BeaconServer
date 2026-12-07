@@ -32,6 +32,7 @@ DATA_DIR=./demo-data ADMIN_PASSWORD=demo-password bun dev
 | GET | `/v1/legal/:doc` | current `privacy` or `terms` document (404 until one is uploaded); `X-Legal-Version` header |
 | GET | `/v1/legal/:doc/versions/:version` | a specific version, cacheable forever |
 | | `…?format=html` | on both routes above: Markdown / text rendered as a standalone, mobile-friendly web page (HTML and PDF are served as uploaded); `?format=raw` is the default |
+| GET | `/v1/notify` | → `{ enabled, platforms: ('ios'\|'android')[] }`: whether instant mode can be offered, and on which platforms (works while disabled) |
 | POST | `/v1/notify/subscriptions` | `{ platform: 'ios'\|'android', pushToken, apnsEnv?, bundleId?, hash, lang, texts: { changedTitle, changedBody, refreshTitle, refreshBody }, appVersion, details? }` → 201 `{ id, secret, status }` (`NOTIFY_CREATE_LIMIT` / hour / IP) |
 | PUT | `/v1/notify/subscriptions/:id` | `Authorization: Bearer <secret>`, any subset of the fields above (`{}` = heartbeat) → 200 `{ status: 'active'\|'refresh' }` |
 | DELETE | `/v1/notify/subscriptions/:id` | `Authorization: Bearer <secret>` → 204 (PUT + DELETE: `NOTIFY_MANAGE_LIMIT` / hour / IP) |

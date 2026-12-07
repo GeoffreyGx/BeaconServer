@@ -15,7 +15,9 @@
 // classes last notified about while a detailed push is due. Never logged: hashes, tokens, secrets,
 // URLs. Deleted on DELETE, dead token, 60 days without a heartbeat, 30 days in 'refresh'.
 //
-// Public (503 { error: 'disabled' } while NOTIFY_ENABLED=0, except DELETE):
+// Public (503 { error: 'disabled' } while NOTIFY_ENABLED=0, except GET and DELETE):
+//   GET    /v1/notify                    → { enabled, platforms: ('ios'|'android')[] } (platforms the server can push
+//                                           to): the app only offers instant mode when its platform is listed
 //   POST   /v1/notify/subscriptions      { platform: 'ios'|'android', pushToken, apnsEnv?, bundleId?, hash, lang,
 //                                           texts: { changedTitle, changedBody, refreshTitle, refreshBody }, appVersion,
 //                                           details?: { added, removed, moved, more, locale, weekdays?, months? } | null }
@@ -143,6 +145,10 @@ export function notifyModule(overrides: NotifyModuleOptions = {}): NotifyModule 
       });
       const json = (c: Context) => c.req.json().catch(() => null);
 
+      app.get('/', manageLimit, (c) => {
+        c.header('Cache-Control', 'no-cache');
+        return c.json(e.availability());
+      });
       app.post('/subscriptions', disabled, createLimit, limitBody, async (c) =>
         reply(c, await e.subscribe(await json(c))),
       );
