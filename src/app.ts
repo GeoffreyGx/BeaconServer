@@ -1,5 +1,5 @@
 // Builds the HTTP app: public API under /v1/<module>, the dashboard under /admin.
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { getConnInfo, serveStatic } from 'hono/bun';
 import { cors } from 'hono/cors';
@@ -21,7 +21,7 @@ export function createApp(modules: Module[], ctx: ModuleContext) {
   app.use('*', async (c, next) => {
     let socketIp: string | undefined;
     try {
-      socketIp = getConnInfo(c).remote.address;
+      socketIp = getConnInfo(c as Context).remote.address;
     } catch {
       // No socket info (e.g. app.request() in tests).
     }
@@ -87,7 +87,11 @@ export function createApp(modules: Module[], ctx: ModuleContext) {
     },
   });
   const apiHeaders = secureHeaders();
-  app.use('/admin/*', (c, next) => (c.req.path.startsWith('/admin/api/') ? apiHeaders(c, next) : pageHeaders(c, next)));
+  app.use('/admin/*', (c, next) =>
+    c.req.path.startsWith('/admin/api/')
+      ? apiHeaders(c as Context<Env, string>, next)
+      : pageHeaders(c as Context<Env, string>, next),
+  );
   app.route('/admin/api', admin);
   app.get('/admin', (c) => c.redirect('/admin/'));
   app.use(

@@ -38,6 +38,43 @@ describe('auth', () => {
     expect(bad.status).toBe(401);
     expect((await app.request('/admin/api/analytics/summary')).status).toBe(401);
   });
+
+  test('every admin route needs a session, also with odd paths (Hono middleware-bypass advisories)', async () => {
+    const paths = [
+      '/admin/api/modules',
+      '/admin/api/analytics/summary',
+      '/admin/api/content/files',
+      '/admin/api/content/meta',
+      '/admin/api/legal',
+      '/admin/api/notify/summary',
+      '/admin/api/analytics/summary%0A',
+      '/admin/api/analytics/summary%0D',
+      '/admin/api/analytics/summary%E2%80%A8',
+      '/admin/api//analytics/summary',
+      '/admin/api/./analytics/summary',
+      '/admin/api/ANALYTICS/summary',
+    ];
+    for (const path of paths) {
+      const status = (await app.request(path)).status;
+      expect([401, 404]).toContain(status);
+    }
+    for (const method of ['PUT', 'DELETE', 'POST']) {
+      const res = await app.request('/admin/api/content/files/x.json', { method, body: '{}' });
+      expect(res.status).toBe(401);
+    }
+  });
+
+  test('the dashboard never serves files outside admin/', async () => {
+    for (const path of [
+      '/admin/../package.json',
+      '/admin/%2e%2e/package.json',
+      '/admin/..%2fpackage.json',
+      '/admin/%2e%2e%5cpackage.json',
+    ]) {
+      const res = await app.request(path);
+      expect(await res.text()).not.toContain('"beacon-server"');
+    }
+  });
   test('requires the CSRF header on writes', async () => {
     const res = await app.request('/admin/api/content/meta', { method: 'PUT', headers: { cookie }, body: '{}' });
     expect(res.status).toBe(403);
