@@ -125,7 +125,9 @@ a PUT, 30 days in `refresh`; feeds without subscriptions go with them.
 ## Dashboard
 
 `/admin` — sign in with `ADMIN_PASSWORD` (signed `HttpOnly` / `SameSite=Strict` cookie, 7 days;
-login limited to 10 attempts / 15 min / IP). Overview (stat tiles, daily active users, version and
+login limited to 10 attempts / 15 min / IP). The top bar shows the IP the server reads for you (to check
+`TRUST_PROXY`) and the server's version and commit (`BEACON_COMMIT`, set by CI in Docker images; read from
+`.git` in a checkout). Overview (stat tiles, daily active users, version and
 platform shares, each exportable as CSV for the selected range via
 `GET /admin/api/analytics/export.csv?kind=daily|versions|platforms&days=30`) and Content (edit, create, upload, delete files; edit the manifest `meta`). JSON
 files are validated before saving. Legal (upload the privacy policy and terms of use as Markdown,

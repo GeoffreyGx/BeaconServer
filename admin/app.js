@@ -42,9 +42,15 @@ function showApp() {
   $('#login-view').hidden = true;
   $('#app-view').hidden = false;
   loadOverview();
-  // The address the server reads for this browser, to check the TRUST_PROXY setting.
+  // The address the server reads for this browser (to check the TRUST_PROXY setting), and the
+  // version and commit the server was built from.
   getJson('/session')
-    .then((s) => ($('#client-ip').textContent = s.ip ? `Seen as ${s.ip}` : ''))
+    .then((s) => {
+      $('#client-ip').textContent = s.ip ? `Seen as ${s.ip}` : '';
+      const v = $('#server-version');
+      v.textContent = [s.version && `v${s.version}`, s.commit && s.commit.slice(0, 7)].filter(Boolean).join(' · ');
+      if (s.commit) v.title = `Server v${s.version}, built from commit ${s.commit}`;
+    })
     .catch(() => {});
 }
 

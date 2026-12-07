@@ -2,6 +2,7 @@ import { beforeAll, describe, expect, test } from 'bun:test';
 import { mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import pkg from '../package.json';
 
 process.env.ADMIN_PASSWORD = 'test-password';
 process.env.DATA_DIR = mkdtempSync(join(tmpdir(), 'beacon-test-'));
@@ -72,7 +73,11 @@ describe('auth', () => {
 
   test('a signed-in admin sees the IP the server reads for them', async () => {
     expect(await (await app.request('/admin/api/session')).json()).toEqual({ loggedIn: false });
-    expect(await (await admin('/session')).json()).toEqual({ loggedIn: true, ip: 'unknown' });
+    const session = (await (await admin('/session')).json()) as Record<string, unknown>;
+    expect(session).toMatchObject({ loggedIn: true, ip: 'unknown', version: pkg.version });
+    expect(
+      session.commit === null || (typeof session.commit === 'string' && /^[0-9a-f]{40}$/.test(session.commit)),
+    ).toBe(true);
   });
 });
 

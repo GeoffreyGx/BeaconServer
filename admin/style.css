@@ -532,7 +532,8 @@ textarea {
     gap: 8px;
   }
   .brand,
-  #client-ip {
+  #client-ip,
+  #server-version {
     display: none;
   }
   textarea {
