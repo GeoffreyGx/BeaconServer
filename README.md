@@ -32,9 +32,9 @@ DATA_DIR=./demo-data ADMIN_PASSWORD=demo-password bun dev
 | GET | `/v1/legal/:doc` | current `privacy` or `terms` document (404 until one is uploaded); `X-Legal-Version` header |
 | GET | `/v1/legal/:doc/versions/:version` | a specific version, cacheable forever |
 | | `…?format=html` | on both routes above: Markdown / text rendered as a standalone, mobile-friendly web page (HTML and PDF are served as uploaded); `?format=raw` is the default |
-| POST | `/v1/notify/subscriptions` | `{ platform: 'ios'\|'android', pushToken, apnsEnv?, bundleId?, hash, lang, texts: { changedTitle, changedBody, refreshTitle, refreshBody }, appVersion, details? }` → 201 `{ id, secret, status }` (5 / hour / IP) |
+| POST | `/v1/notify/subscriptions` | `{ platform: 'ios'\|'android', pushToken, apnsEnv?, bundleId?, hash, lang, texts: { changedTitle, changedBody, refreshTitle, refreshBody }, appVersion, details? }` → 201 `{ id, secret, status }` (`NOTIFY_CREATE_LIMIT` / hour / IP) |
 | PUT | `/v1/notify/subscriptions/:id` | `Authorization: Bearer <secret>`, any subset of the fields above (`{}` = heartbeat) → 200 `{ status: 'active'\|'refresh' }` |
-| DELETE | `/v1/notify/subscriptions/:id` | `Authorization: Bearer <secret>` → 204 (PUT + DELETE: 60 / hour / IP) |
+| DELETE | `/v1/notify/subscriptions/:id` | `Authorization: Bearer <secret>` → 204 (PUT + DELETE: `NOTIFY_MANAGE_LIMIT` / hour / IP) |
 
 Manifest example:
 
@@ -180,6 +180,8 @@ Environment variables (`.env`, see `.env.example`):
 | `NOTIFY_HASH_PATTERN` | `^def50200[0-9a-f]{64,4088}$` | accepted format of the ICS export hash |
 | `NOTIFY_CONCURRENCY` | `4` | max simultaneous requests to the university (always 250 ms apart) |
 | `NOTIFY_MAX_SUBSCRIPTIONS` | `5000` | total cap (`503 { error: 'full' }` beyond) |
+| `NOTIFY_CREATE_LIMIT` | `5` | new subscriptions per hour per IP (each downloads one export from the university; campus Wi-Fi users may share an IP); `0` = no limit |
+| `NOTIFY_MANAGE_LIMIT` | `60` | subscription updates and deletions per hour per IP; `0` = no limit |
 | `APNS_KEY_P8`, `APNS_KEY_ID`, `APNS_TEAM_ID` | empty | APNs key file name, its key ID, your team ID (iOS refused without them) |
 | `NOTIFY_IOS_BUNDLE_IDS` | empty | comma-separated iOS bundle IDs allowed as APNs topic, first = default (iOS refused if empty) |
 | `FCM_SERVICE_ACCOUNT` | empty | Firebase service account JSON file name (Android refused without it) |

@@ -4,7 +4,9 @@ import { createMiddleware } from 'hono/factory';
 import { rateLimitKey } from './clientIp';
 import type { Env } from '../module';
 
+/** `limit` requests per `windowMs` per client; 0 = no limit. */
 export function rateLimit({ limit, windowMs }: { limit: number; windowMs: number }) {
+  if (limit <= 0) return createMiddleware<Env>(async (_c, next) => next());
   const hits = new Map<string, { count: number; resetAt: number }>();
   setInterval(() => {
     const now = Date.now();

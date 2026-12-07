@@ -195,7 +195,11 @@ function stubSender(sent: Sent[], results: Map<string, PushResult>): PushSender 
 }
 
 let ipSeq = 0;
-function setup(o: NotifyModuleOptions = {}, shared?: { dataDir: string }) {
+function setup(
+  o: NotifyModuleOptions = {},
+  shared?: { dataDir: string },
+  notifyConfig: Partial<(typeof config)['notify']> = {},
+) {
   const dataDir = shared?.dataDir ?? mkdtempSync(join(tmpdir(), 'beacon-notify-'));
   const db = openDatabase(dataDir);
   const clock = { t: MON_10H };
@@ -216,7 +220,7 @@ function setup(o: NotifyModuleOptions = {}, shared?: { dataDir: string }) {
     ...o,
   });
   migrate(db, [mod]);
-  const ctx = { db, config: { ...config, dataDir, trustProxy: 1 } };
+  const ctx = { db, config: { ...config, dataDir, trustProxy: 1, notify: { ...config.notify, ...notifyConfig } } };
   const app = createApp([mod], ctx);
   const engine = mod.engine(ctx);
   const ip = () => `10.0.${Math.floor(++ipSeq / 250)}.${ipSeq % 250}`;
@@ -703,6 +707,15 @@ describe('API', () => {
     for (let i = 0; i < 6; i++) statuses.push((await h.post({ nope: true }, '192.0.2.1')).status);
     expect(statuses).toEqual([400, 400, 400, 400, 400, 429]);
     expect((await h.post({ nope: true }, '192.0.2.2')).status).toBe(400);
+  });
+
+  test('rate limits come from the config (NOTIFY_CREATE_LIMIT, NOTIFY_MANAGE_LIMIT; 0 = no limit)', async () => {
+    const h = setup({}, undefined, { createLimit: 2, manageLimit: 0 });
+    const statuses = [];
+    for (let i = 0; i < 3; i++) statuses.push((await h.post({ nope: true }, '192.0.2.3')).status);
+    expect(statuses).toEqual([400, 400, 429]);
+    for (let i = 0; i < 70; i++)
+      expect((await h.del('0f8fad5b-d9cb-469f-a165-70867728950e', null)).status).not.toBe(429);
   });
 
   test('cap → 503 full', async () => {

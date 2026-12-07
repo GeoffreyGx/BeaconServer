@@ -21,11 +21,11 @@
 //                                           details?: { added, removed, moved, more, locale, weekdays?, months? } | null }
 //          → 201 { id, secret, status: 'active'|'refresh' }
 //          400 { error: 'invalid', field } · 422 { error: 'platform' | 'feed' } · 502 { error: 'upstream' }
-//          503 { error: 'full' | 'paused' | 'disabled' } · 429 (5 / hour / IP)
+//          503 { error: 'full' | 'paused' | 'disabled' } · 429 (NOTIFY_CREATE_LIMIT / hour / IP, default 5)
 //   PUT    /v1/notify/subscriptions/:id  Authorization: Bearer <secret>; any subset of the fields above, {} = heartbeat
 //          → 200 { status: 'active'|'refresh' } · 400 · 401 · 404 · 422 · 502 · 503
 //   DELETE /v1/notify/subscriptions/:id  Authorization: Bearer <secret> → 204 · 401 · 404
-//          PUT + DELETE: 60 / hour / IP
+//          PUT + DELETE: NOTIFY_MANAGE_LIMIT / hour / IP, default 60
 // Admin:
 //   GET    /admin/api/notify/summary     counts, requests / pushes over 24 h, pause state (no hash, token or name)
 //   PUT    /admin/api/notify/pause       { paused: boolean } (false also lifts the watchdog's 30-min pause)
@@ -134,8 +134,9 @@ export function notifyModule(overrides: NotifyModuleOptions = {}): NotifyModule 
         if (!e.enabled) return c.json({ error: 'disabled' }, 503);
         await next();
       });
-      const createLimit = rateLimit({ limit: 5, windowMs: HOUR });
-      const manageLimit = rateLimit({ limit: 60, windowMs: HOUR });
+      const { createLimit: perHour, manageLimit: managePerHour } = ctx.config.notify;
+      const createLimit = rateLimit({ limit: perHour, windowMs: HOUR });
+      const manageLimit = rateLimit({ limit: managePerHour, windowMs: HOUR });
       const limitBody = bodyLimit({
         maxSize: 16 * 1024,
         onError: (c) => c.json({ error: 'invalid', field: 'body' }, 413),

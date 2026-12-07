@@ -51,6 +51,10 @@ export const config = {
     hashPattern,
     concurrency: Math.max(1, int('NOTIFY_CONCURRENCY', 4)),
     maxSubscriptions: int('NOTIFY_MAX_SUBSCRIPTIONS', 5000),
+    /** New subscriptions per hour per IP (each one downloads an export from the university); 0 = no limit. */
+    createLimit: int('NOTIFY_CREATE_LIMIT', 5),
+    /** Updates and deletions (PUT / DELETE) per hour per IP; 0 = no limit. */
+    manageLimit: int('NOTIFY_MANAGE_LIMIT', 60),
     /** iOS apps allowed as APNs topic; empty = iOS subscriptions refused. */
     iosBundleIds: list('NOTIFY_IOS_BUNDLE_IDS'),
     apnsKeyP8: keyFilePath(process.env.APNS_KEY_P8),
