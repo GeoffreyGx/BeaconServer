@@ -57,6 +57,11 @@ export const MIGRATIONS = [
      PRIMARY KEY (hour, kind)
    ) WITHOUT ROWID;
    CREATE TABLE notify_state (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;`,
+  // Detailed pushes: the readable info of a feed's classes (encrypted, only while a subscription
+  // asks for details), the app's line templates, and what each subscription was last notified about.
+  `ALTER TABLE notify_feeds ADD COLUMN details_enc TEXT;        -- { digest: [subject, room, group] }
+   ALTER TABLE notify_subscriptions ADD COLUMN details_json TEXT; -- DetailTexts, null = generic pushes
+   ALTER TABLE notify_subscriptions ADD COLUMN base_enc TEXT;     -- Base, set when a change becomes due`,
 ];
 
 /** A timetable, polled once for all its subscriptions. */
@@ -72,6 +77,7 @@ export type Feed = {
   poll_sub_id: string | null;
   next_poll_at: number;
   failures: number;
+  details_enc: string | null;
 };
 
 /** One device watching one timetable. */
@@ -95,4 +101,6 @@ export type Sub = {
   refresh_due: number;
   change_due: number;
   push_failures: number;
+  details_json: string | null;
+  base_enc: string | null;
 };

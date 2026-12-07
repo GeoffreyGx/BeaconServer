@@ -4,24 +4,30 @@
 // https://edt-api.univ-avignon.fr/api/exportAgenda/tdoption/<hash>), a push token and the
 // notification texts, already translated. The server polls the export (once per timetable, however
 // many subscribers), and when a class of the next 4 weeks changes (confirmed on 2 polls in a row),
-// sends a generic push through APNs or FCM directly. No account: a subscription is opened by a
+// sends a push through APNs or FCM directly: the generic text, or with `details` one line per
+// changed class (details.ts). No account: a subscription is opened by a
 // secret only the device knows (only its sha256 is stored). Off until NOTIFY_ENABLED=1.
 //
-// Stored: per timetable, start/end/sha256(title) of the next 4 weeks' classes and sha256(name);
+// Stored: per timetable, start/end/sha256(title) of the next 4 weeks' classes and sha256(name), plus
+// their subject / room / group encrypted while a subscription asks for details;
 // per subscription, the hash and push token encrypted (AES-256-GCM, DATA_DIR/notify-key), platform,
-// APNs env / bundle id, language, texts, app version, dates. Never logged: hashes, tokens, secrets,
+// APNs env / bundle id, language, texts, detail templates, app version, dates, and (encrypted) the
+// classes last notified about while a detailed push is due. Never logged: hashes, tokens, secrets,
 // URLs. Deleted on DELETE, dead token, 60 days without a heartbeat, 30 days in 'refresh'.
 //
-// Public (503 { error: 'disabled' } while NOTIFY_ENABLED=0, except DELETE):
+// Public (503 { error: 'disabled' } while NOTIFY_ENABLED=0, except GET and DELETE):
+//   GET    /v1/notify                    → { enabled, platforms: ('ios'|'android')[] } (platforms the server can push
+//                                           to): the app only offers instant mode when its platform is listed
 //   POST   /v1/notify/subscriptions      { platform: 'ios'|'android', pushToken, apnsEnv?, bundleId?, hash, lang,
-//                                           texts: { changedTitle, changedBody, refreshTitle, refreshBody }, appVersion }
+//                                           texts: { changedTitle, changedBody, refreshTitle, refreshBody }, appVersion,
+//                                           details?: { added, removed, moved, more, locale, weekdays?, months? } | null }
 //          → 201 { id, secret, status: 'active'|'refresh' }
 //          400 { error: 'invalid', field } · 422 { error: 'platform' | 'feed' } · 502 { error: 'upstream' }
-//          503 { error: 'full' | 'paused' | 'disabled' } · 429 (5 / hour / IP)
+//          503 { error: 'full' | 'paused' | 'disabled' } · 429 (NOTIFY_CREATE_LIMIT / hour / IP, default 5)
 //   PUT    /v1/notify/subscriptions/:id  Authorization: Bearer <secret>; any subset of the fields above, {} = heartbeat
 //          → 200 { status: 'active'|'refresh' } · 400 · 401 · 404 · 422 · 502 · 503
 //   DELETE /v1/notify/subscriptions/:id  Authorization: Bearer <secret> → 204 · 401 · 404
-//          PUT + DELETE: 60 / hour / IP
+//          PUT + DELETE: NOTIFY_MANAGE_LIMIT / hour / IP, default 60
 // Admin:
 //   GET    /admin/api/notify/summary     counts, requests / pushes over 24 h, pause state (no hash, token or name)
 //   PUT    /admin/api/notify/pause       { paused: boolean } (false also lifts the watchdog's 30-min pause)
@@ -130,14 +136,19 @@ export function notifyModule(overrides: NotifyModuleOptions = {}): NotifyModule 
         if (!e.enabled) return c.json({ error: 'disabled' }, 503);
         await next();
       });
-      const createLimit = rateLimit({ limit: 5, windowMs: HOUR });
-      const manageLimit = rateLimit({ limit: 60, windowMs: HOUR });
+      const { createLimit: perHour, manageLimit: managePerHour } = ctx.config.notify;
+      const createLimit = rateLimit({ limit: perHour, windowMs: HOUR });
+      const manageLimit = rateLimit({ limit: managePerHour, windowMs: HOUR });
       const limitBody = bodyLimit({
         maxSize: 16 * 1024,
         onError: (c) => c.json({ error: 'invalid', field: 'body' }, 413),
       });
       const json = (c: Context) => c.req.json().catch(() => null);
 
+      app.get('/', manageLimit, (c) => {
+        c.header('Cache-Control', 'no-cache');
+        return c.json(e.availability());
+      });
       app.post('/subscriptions', disabled, createLimit, limitBody, async (c) =>
         reply(c, await e.subscribe(await json(c))),
       );

@@ -13,13 +13,18 @@
 //   doesn't send everyone to 'refresh'.
 // - Pending pushes are flags on the subscription (change_due, refresh_due): quiet hours and the
 //   30-min collapse are just conditions of the dispatcher.
+// - Detailed pushes (details.ts): while a subscription of the feed sent `details`, the feed also
+//   keeps its classes' readable info, encrypted (details_enc); when a change becomes due, such a
+//   subscription keeps the old reference with its info (base_enc), and the push lists what changed
+//   since then. Without them, or if anything is missing, the push is the generic text.
 import type { Database } from 'bun:sqlite';
 import { transaction } from '../../db';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { parseIcs, type Calendar } from './ics';
+import { describeChanges, diffDetails, infoOf, type Base, type DetailTexts, type InfoMap } from './details';
+import { parseIcs, type Calendar, type IcsEvent } from './ics';
 import type { PushMessage, PushResult, PushSender, PushTarget } from './push';
 import { decrypt, encrypt, loadKey, secretMatches, sha256hex } from './secrets';
-import { nameDigest, parseSnapshot, sameOnSharedWindow, toSnapshot, type Snapshot } from './snapshot';
+import { nameDigest, parseSnapshot, sameOnSharedWindow, titleDigest, toSnapshot, type Snapshot } from './snapshot';
 import { DAY, HOUR, MINUTE, isQuietHours, pollInterval } from './time';
 import { Upstream, Watchdog } from './upstream';
 import type { Feed, Sub } from './schema';
@@ -129,6 +134,91 @@ export class NotifyEngine {
     return this.o.fcm;
   }
 
+  /** What the app may offer (GET /v1/notify): on, and the platforms the server can push to. */
+  availability(): { enabled: boolean; platforms: ('ios' | 'android')[] } {
+    if (!this.enabled) return { enabled: false, platforms: [] };
+    return { enabled: true, platforms: (['ios', 'android'] as const).filter((p) => this.sender(p)) };
+  }
+
+  // ---- Readable info (detailed pushes) ----------------------------------------------------------
+
+  private readInfo(feed: Pick<Feed, 'id' | 'details_enc'>): InfoMap | null {
+    if (!feed.details_enc) return null;
+    try {
+      return JSON.parse(this.dec(feed.details_enc, feed.id, 'details')) as InfoMap;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Keeps the feed's readable info in step with its reference and pending state, from a freshly
+   * parsed export (older entries are kept for classes it no longer has). Dropped when no
+   * subscription of the feed wants details.
+   */
+  private storeInfo(feedId: string, events: IcsEvent[]) {
+    const feed = this.getFeed(feedId);
+    if (!feed) return;
+    const wanted = this.db
+      .query<{ n: number }, [string]>(
+        'SELECT COUNT(*) AS n FROM notify_subscriptions WHERE feed_id = ? AND details_json IS NOT NULL',
+      )
+      .get(feedId)!.n;
+    let value: string | null = null;
+    if (wanted) {
+      const digests = new Set<string>();
+      for (const snap of [parseSnapshot(feed.snapshot_json), parseSnapshot(feed.pending_json)])
+        for (const e of snap?.events ?? []) digests.add(e[2]);
+      const old = this.readInfo(feed) ?? {};
+      const fresh = infoOf(events, digests, titleDigest);
+      const info: InfoMap = {};
+      for (const d of digests) {
+        const i = fresh[d] ?? old[d];
+        if (i) info[d] = i;
+      }
+      value = this.enc(JSON.stringify(info), feedId, 'details');
+    }
+    this.db.query('UPDATE notify_feeds SET details_enc = ? WHERE id = ?').run(value, feedId);
+  }
+
+  /** Detailed subscriptions with no change due yet remember `ref` (the reference being replaced). */
+  private saveBases(feed: Feed, ref: Snapshot | null) {
+    const info = this.readInfo(feed);
+    const subs = this.db
+      .query<{ id: string }, [string]>(
+        `SELECT id FROM notify_subscriptions
+         WHERE feed_id = ? AND status = 'active' AND change_due = 0 AND details_json IS NOT NULL`,
+      )
+      .all(feed.id);
+    if (!subs.length || !ref || !info) return;
+    const baseInfo: InfoMap = {};
+    for (const e of ref.events) {
+      const i = info[e[2]];
+      if (!i) return; // incomplete: these pushes stay generic
+      baseInfo[e[2]] = i;
+    }
+    const base = JSON.stringify({ at: ref.at, events: ref.events, info: baseInfo } satisfies Base);
+    const save = this.db.query('UPDATE notify_subscriptions SET base_enc = ? WHERE id = ?');
+    for (const { id } of subs) save.run(this.enc(base, id, 'base'), id);
+  }
+
+  /** The detailed body of a change push; null = generic text; '' = nothing changed in the end. */
+  private detailedBody(sub: Sub, now: number): string | null {
+    if (!sub.details_json || !sub.base_enc) return null;
+    const feed = this.getFeed(sub.feed_id);
+    const ref = feed && parseSnapshot(feed.snapshot_json);
+    const refInfo = feed && this.readInfo(feed);
+    if (!ref || !refInfo) return null;
+    try {
+      const base = JSON.parse(this.dec(sub.base_enc, sub.id, 'base')) as Base;
+      const changes = diffDetails(base, ref, refInfo, now);
+      if (!changes) return null;
+      return describeChanges(changes, base.info, refInfo, JSON.parse(sub.details_json) as DetailTexts, this.o.timeZone);
+    } catch {
+      return null;
+    }
+  }
+
   /** Normal delay before the next poll: cadence ± 20 %. */
   private nextDelay(now: number) {
     return Math.round(pollInterval(now, this.o.timeZone) * (0.8 + 0.4 * this.o.random()));
@@ -231,8 +321,8 @@ export class NotifyEngine {
       .run(feedId);
     const { changes } = this.db
       .query(
-        `UPDATE notify_subscriptions SET status = 'refresh', refresh_since = ?, refresh_due = ?, change_due = 0
-         WHERE feed_id = ? AND status = 'active'`,
+        `UPDATE notify_subscriptions SET status = 'refresh', refresh_since = ?, refresh_due = ?, change_due = 0,
+           base_enc = NULL WHERE feed_id = ? AND status = 'active'`,
       )
       .run(now, pushOnRefresh ? 1 : 0, feedId);
     if (changes)
@@ -260,9 +350,23 @@ export class NotifyEngine {
     if (!sub) return;
     this.db.query('DELETE FROM notify_subscriptions WHERE id = ?').run(id);
     this.tidyFeed(sub.feed_id);
+    if (sub.details_json && this.getFeed(sub.feed_id)) this.refreshInfo(sub.feed_id);
   }
 
-  private markChange(feedId: string) {
+  /** Without a new export: drops the feed's readable info if nobody wants it any more. */
+  private refreshInfo(feedId: string) {
+    const wanted = this.db
+      .query<{ n: number }, [string]>(
+        'SELECT COUNT(*) AS n FROM notify_subscriptions WHERE feed_id = ? AND details_json IS NOT NULL',
+      )
+      .get(feedId)!.n;
+    if (!wanted) this.db.query('UPDATE notify_feeds SET details_enc = NULL WHERE id = ?').run(feedId);
+  }
+
+  /** A change is confirmed: `feed` as it was, its reference about to be replaced. */
+  private markChange(feed: Feed) {
+    const feedId = feed.id;
+    this.saveBases(feed, parseSnapshot(feed.snapshot_json));
     const { changes } = this.db
       .query("UPDATE notify_subscriptions SET change_due = 1 WHERE feed_id = ? AND status = 'active'")
       .run(feedId);
@@ -317,8 +421,9 @@ export class NotifyEngine {
       this.db
         .query(
           `INSERT INTO notify_subscriptions (id, secret_sha256, feed_id, hash_enc, valid_until, hash_checked_at, platform,
-             push_token_enc, push_token_sha256, apns_env, bundle_id, lang, texts_json, app_version, status, created_at, last_seen)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)`,
+             push_token_enc, push_token_sha256, apns_env, bundle_id, lang, texts_json, app_version, details_json, status,
+             created_at, last_seen)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)`,
         )
         .run(
           id,
@@ -335,9 +440,11 @@ export class NotifyEngine {
           f.lang,
           JSON.stringify(f.texts),
           f.appVersion,
+          f.details ? JSON.stringify(f.details) : null,
           now,
           now,
         );
+      this.storeInfo(feedId, cal.events);
       // An already expired hash with nothing to fall back on: 'refresh' right away (no push, the app knows).
       this.updateFeedHealth(feedId, false);
       return this.getSub(id)!.status;
@@ -380,6 +487,8 @@ export class NotifyEngine {
       lang: p.lang ?? sub.lang,
       texts: p.texts ?? (JSON.parse(sub.texts_json) as Texts),
       appVersion: p.appVersion ?? sub.app_version,
+      details:
+        p.details !== undefined ? p.details : sub.details_json ? (JSON.parse(sub.details_json) as DetailTexts) : null,
     };
     if (merged.pushToken === undefined) return fail(400, 'invalid', { field: 'pushToken' });
     if (!this.sender(merged.platform!)) return fail(422, 'platform');
@@ -411,7 +520,8 @@ export class NotifyEngine {
       this.db
         .query(
           `UPDATE notify_subscriptions SET platform = ?, push_token_enc = ?, push_token_sha256 = ?, apns_env = ?, bundle_id = ?,
-             lang = ?, texts_json = ?, app_version = ?, last_seen = ? WHERE id = ?`,
+             lang = ?, texts_json = ?, app_version = ?, details_json = ?, last_seen = ?,
+             base_enc = CASE WHEN ? THEN base_enc END WHERE id = ?`,
         )
         .run(
           f.platform,
@@ -422,10 +532,14 @@ export class NotifyEngine {
           f.lang,
           JSON.stringify(f.texts),
           f.appVersion,
+          f.details ? JSON.stringify(f.details) : null,
           now,
+          f.details ? 1 : 0,
           id,
         );
       if (cal && p.hash) this.assignHash(id, p.hash, cal, now);
+      // Details turned on or off: the feed starts or stops keeping readable info.
+      else if (!!f.details !== !!sub.details_json && cal === null) this.refreshInfo(sub.feed_id);
       return this.getSub(id)!.status;
     });
     if (!status) return fail(404, 'not_found');
@@ -443,11 +557,13 @@ export class NotifyEngine {
     this.db
       .query(
         `UPDATE notify_subscriptions SET feed_id = ?, hash_enc = ?, hash_ok = 1, hash_failures = 0, valid_until = ?,
-           hash_checked_at = ?, diverged = 0 WHERE id = ?`,
+           hash_checked_at = ?, diverged = 0, base_enc = CASE WHEN ? THEN base_enc END WHERE id = ?`,
       )
-      .run(target, this.enc(hash, subId, 'hash'), cal.validUntil, now, subId);
+      .run(target, this.enc(hash, subId, 'hash'), cal.validUntil, now, target === feed.id ? 1 : 0, subId);
+    this.storeInfo(target, cal.events);
     if (target !== feed.id) {
       this.tidyFeed(feed.id);
+      if (this.getFeed(feed.id)) this.refreshInfo(feed.id);
       console.log(`[notify] subscription ${subId} moved to feed ${target} (new hash)`);
     }
     this.updateFeedHealth(target, false);
@@ -553,10 +669,10 @@ export class NotifyEngine {
   private onNotModified(feed: Feed, now: number) {
     transaction(this.db, () => {
       if (feed.pending_json) {
+        this.markChange(feed);
         this.db
           .query('UPDATE notify_feeds SET snapshot_json = pending_json, pending_json = NULL WHERE id = ?')
           .run(feed.id);
-        this.markChange(feed.id);
       }
       this.pollDone(feed.id, now);
     });
@@ -585,7 +701,7 @@ export class NotifyEngine {
       reference = JSON.stringify(snap); // keeps the shared window as wide as possible
     } else if (pending && sameOnSharedWindow(pending, snap, now)) {
       reference = JSON.stringify(snap);
-      this.markChange(feed.id);
+      this.markChange(feed);
     } else {
       next = JSON.stringify(snap);
     }
@@ -594,6 +710,7 @@ export class NotifyEngine {
         'UPDATE notify_feeds SET snapshot_json = ?, pending_json = ?, etag = ?, last_modified = ?, last_full_at = ? WHERE id = ?',
       )
       .run(reference, next, res?.etag ?? null, res?.lastModified ?? null, now, feed.id);
+    this.storeInfo(feed.id, cal.events);
     this.pollDone(feed.id, now);
     if (cal.validUntil !== null && cal.validUntil <= now) this.updateFeedHealth(feed.id, true);
   }
@@ -647,9 +764,13 @@ export class NotifyEngine {
         } else if (sub.diverged + 1 >= 2 && cal.name) {
           const target = this.findOrCreateFeed(nameSha, snap, now, feed.id);
           this.db
-            .query('UPDATE notify_subscriptions SET feed_id = ?, diverged = 0, hash_checked_at = ? WHERE id = ?')
+            .query(
+              'UPDATE notify_subscriptions SET feed_id = ?, diverged = 0, hash_checked_at = ?, base_enc = NULL WHERE id = ?',
+            )
             .run(target, now, subId);
+          this.storeInfo(target, cal.events);
           this.tidyFeed(feed.id);
+          if (this.getFeed(feed.id)) this.refreshInfo(feed.id);
           this.updateFeedHealth(target, false);
           console.log(`[notify] subscription ${subId} split from feed ${feed.id} to ${target} (content diverged)`);
         } else {
@@ -691,16 +812,18 @@ export class NotifyEngine {
     const clear = () =>
       this.db
         .query(
-          'UPDATE notify_subscriptions SET refresh_due = 0, change_due = 0, push_failures = 0, push_retry_at = NULL WHERE id = ?',
+          'UPDATE notify_subscriptions SET refresh_due = 0, change_due = 0, push_failures = 0, push_retry_at = NULL, base_enc = NULL WHERE id = ?',
         )
         .run(sub.id);
     const sender = this.sender(sub.platform);
     if ((!refresh && !change) || !sender) return clear();
 
     const texts = JSON.parse(sub.texts_json) as Texts;
+    const details = change ? this.detailedBody(sub, this.o.now()) : null;
+    if (details === '') return clear(); // changed back since: nothing to say
     const msg: PushMessage = refresh
       ? { type: 'edt-refresh', title: texts.refreshTitle, body: texts.refreshBody }
-      : { type: 'edt-change', title: texts.changedTitle, body: texts.changedBody };
+      : { type: 'edt-change', title: texts.changedTitle, body: details ?? texts.changedBody };
     let target: PushTarget;
     try {
       const token = this.dec(sub.push_token_enc, sub.id, 'token');
@@ -730,7 +853,7 @@ export class NotifyEngine {
       this.db
         .query(
           `UPDATE notify_subscriptions SET refresh_due = 0, change_due = 0, push_failures = 0, push_retry_at = NULL,
-             last_change_push_at = CASE WHEN ? THEN ? ELSE last_change_push_at END WHERE id = ?`,
+             base_enc = NULL, last_change_push_at = CASE WHEN ? THEN ? ELSE last_change_push_at END WHERE id = ?`,
         )
         .run(change ? 1 : 0, now, sub.id);
       return;

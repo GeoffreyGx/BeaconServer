@@ -1,4 +1,8 @@
 import { describe, expect, test } from 'bun:test';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { gitHead } from '../src/lib/build';
 import { clientIp, rateLimitKey } from '../src/lib/clientIp';
 import { etagMatches } from '../src/lib/http';
 
@@ -48,5 +52,29 @@ describe('etagMatches', () => {
     expect(etagMatches('"abcd"', '"abc"')).toBe(false);
     expect(etagMatches(undefined, '"abc"')).toBe(false);
     expect(etagMatches('', '"abc"')).toBe(false);
+  });
+});
+
+describe('gitHead', () => {
+  const sha = 'a'.repeat(40);
+  const repo = (files: Record<string, string>) => {
+    const root = mkdtempSync(join(tmpdir(), 'beacon-git-'));
+    for (const [name, text] of Object.entries(files)) {
+      mkdirSync(join(root, '.git', name, '..'), { recursive: true });
+      writeFileSync(join(root, '.git', name), text);
+    }
+    return root;
+  };
+
+  test('loose ref, packed ref, detached HEAD', () => {
+    expect(gitHead(repo({ HEAD: 'ref: refs/heads/dev\n', 'refs/heads/dev': `${sha}\n` }))).toBe(sha);
+    const packed = `# pack-refs with: peeled\n${'b'.repeat(40)} refs/heads/main\n${sha} refs/heads/dev\n`;
+    expect(gitHead(repo({ HEAD: 'ref: refs/heads/dev\n', 'packed-refs': packed }))).toBe(sha);
+    expect(gitHead(repo({ HEAD: `${sha}\n` }))).toBe(sha);
+  });
+
+  test('no repository or an unknown ref: null', () => {
+    expect(gitHead(mkdtempSync(join(tmpdir(), 'beacon-git-')))).toBeNull();
+    expect(gitHead(repo({ HEAD: 'ref: refs/heads/gone\n' }))).toBeNull();
   });
 });

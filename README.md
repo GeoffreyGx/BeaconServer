@@ -32,9 +32,10 @@ DATA_DIR=./demo-data ADMIN_PASSWORD=demo-password bun dev
 | GET | `/v1/legal/:doc` | current `privacy` or `terms` document (404 until one is uploaded); `X-Legal-Version` header |
 | GET | `/v1/legal/:doc/versions/:version` | a specific version, cacheable forever |
 | | `…?format=html` | on both routes above: Markdown / text rendered as a standalone, mobile-friendly web page (HTML and PDF are served as uploaded); `?format=raw` is the default |
-| POST | `/v1/notify/subscriptions` | `{ platform: 'ios'\|'android', pushToken, apnsEnv?, bundleId?, hash, lang, texts: { changedTitle, changedBody, refreshTitle, refreshBody }, appVersion }` → 201 `{ id, secret, status }` (5 / hour / IP) |
+| GET | `/v1/notify` | → `{ enabled, platforms: ('ios'\|'android')[] }`: whether instant mode can be offered, and on which platforms (works while disabled) |
+| POST | `/v1/notify/subscriptions` | `{ platform: 'ios'\|'android', pushToken, apnsEnv?, bundleId?, hash, lang, texts: { changedTitle, changedBody, refreshTitle, refreshBody }, appVersion, details? }` → 201 `{ id, secret, status }` (`NOTIFY_CREATE_LIMIT` / hour / IP) |
 | PUT | `/v1/notify/subscriptions/:id` | `Authorization: Bearer <secret>`, any subset of the fields above (`{}` = heartbeat) → 200 `{ status: 'active'\|'refresh' }` |
-| DELETE | `/v1/notify/subscriptions/:id` | `Authorization: Bearer <secret>` → 204 (PUT + DELETE: 60 / hour / IP) |
+| DELETE | `/v1/notify/subscriptions/:id` | `Authorization: Bearer <secret>` → 204 (PUT + DELETE: `NOTIFY_MANAGE_LIMIT` / hour / IP) |
 
 Manifest example:
 
@@ -65,7 +66,9 @@ The app sends at most one ping a day: a random install ID created on the device,
 version/build, the platform (`ios`, `android`, `watchos`, `wearos` or `web`; anything else is stored
 as `other`) and the OS version. A watch app counts as its own install: give it its own ID. The backend stores no IP address (the IP is only
 held in memory for rate limiting), no account and no content. Per-day activity rows are pruned
-after `RETENTION_DAYS` (default 400); the installs table is kept for the total user count.
+after `RETENTION_DAYS` (default 400); an install is deleted with its activity once unused for
+`RETENTION_DAYS`, or 25 months after its first ping (the CNIL's limits for audience measurement exempt
+from consent; the app also replaces its ID every 13 months), so the total user count covers that period.
 
 Dashboard numbers:
 - **Total users**: installs ever seen (opted-out installs are deleted).
@@ -95,6 +98,15 @@ A change (a class added, removed or moved within the next 4 weeks, holidays and 
 out) must be seen on 2 polls in a row; it's then pushed (APNs / FCM directly, the texts the app
 sent), at most once per 30 min per subscription, never between 22:00 and 7:00 (sent at 7:00).
 
+**Detailed pushes** (optional `details` field, `null` turns them off): `{ added, removed, moved, more, locale,
+weekdays?, months? }`, line templates already translated by the app (`{day}` `{time}` `{subject}` `{room}`;
+`moved`: `{day}` `{subject}` `{from}` `{to}`; `more`: `{count}`, always ≥ 2), the locale of the day labels
+and, for languages `Intl` doesn't know, 7 short weekday names (Sunday first) and 12 short month names. The
+push body is then one line per class added, removed (cancelled classes are absent from the export) or moved
+(same subject and group, less than a week away, another time or room), at most 5 lines (4 + `more`),
+describing the net change since the last push to that subscription; a change undone before it went out
+sends nothing. If anything is missing, the generic `changedBody` is sent.
+
 Errors: `400 { error: 'invalid', field }`, `401` bad secret, `404` unknown id, `422 { error: 'platform' }`
 (APNs / FCM not configured), `422 { error: 'feed' }` (404, not an ICS, no `X-WR-CALDESC`),
 `502 { error: 'upstream' }` (university unreachable), `503 { error: 'full' | 'paused' | 'disabled' }`.
@@ -105,16 +117,20 @@ answers 404 / not-an-ICS 3 times in a row, with no other hash to fall back on). 
 `edt-refresh` push is sent; the app should send a new `hash` with PUT. A new device token replaces
 the subscription that had it (one subscription per device).
 
-Stored: per feed, sha256 of the name and `{ start, end, sha256(title) }` of the next 4 weeks; per
+Stored: per feed, sha256 of the name and `{ start, end, sha256(title) }` of the next 4 weeks, and,
+only while one of its subscriptions sent `details`, each class's subject, room and group, encrypted; per
 subscription, the hash and push token encrypted with AES-256-GCM (key in `DATA_DIR/notify-key`),
-sha256 of the secret, platform, APNs env / bundle id, language, texts, app version, dates. Never
+sha256 of the secret, platform, APNs env / bundle id, language, texts, detail templates, app version,
+dates, and while a detailed push is due, the classes it was last notified about (encrypted). Never
 logged: hashes, tokens, secrets, export URLs. Deleted on DELETE, dead push token, 60 days without
 a PUT, 30 days in `refresh`; feeds without subscriptions go with them.
 
 ## Dashboard
 
 `/admin` — sign in with `ADMIN_PASSWORD` (signed `HttpOnly` / `SameSite=Strict` cookie, 7 days;
-login limited to 10 attempts / 15 min / IP). Overview (stat tiles, daily active users, version and
+login limited to 10 attempts / 15 min / IP). The top bar shows the IP the server reads for you (to check
+`TRUST_PROXY`) and the server's version and commit (`BEACON_COMMIT`, set by CI in Docker images; read from
+`.git` in a checkout). Overview (stat tiles, daily active users, version and
 platform shares, each exportable as CSV for the selected range via
 `GET /admin/api/analytics/export.csv?kind=daily|versions|platforms&days=30`) and Content (edit, create, upload, delete files; edit the manifest `meta`). JSON
 files are validated before saving. Legal (upload the privacy policy and terms of use as Markdown,
@@ -158,13 +174,15 @@ Environment variables (`.env`, see `.env.example`):
 | `PORT` | `3000` | |
 | `DATA_DIR` | `./data` | database, session secret, `content/`, `manifest-meta.json`, `notify-key` |
 | `TIME_ZONE` | `Europe/Paris` | how "days" are counted (analytics, notification cadence and quiet hours) |
-| `RETENTION_DAYS` | `400` | how long daily activity rows are kept |
+| `RETENTION_DAYS` | `400` | how long daily activity rows, and installs since their last ping, are kept |
 | `TRUST_PROXY` | `0` | number of reverse proxies in front of the server, so rate limiting reads the client's IP from `X-Forwarded-For` (see Deploying) |
 | `PUBLIC_URL` | empty | base of the manifest's file URLs, e.g. `https://api.example.com` (empty = relative) |
 | `NOTIFY_ENABLED` | `0` | `1` turns timetable notifications on (only with the university's agreement) |
 | `NOTIFY_HASH_PATTERN` | `^def50200[0-9a-f]{64,4088}$` | accepted format of the ICS export hash |
 | `NOTIFY_CONCURRENCY` | `4` | max simultaneous requests to the university (always 250 ms apart) |
 | `NOTIFY_MAX_SUBSCRIPTIONS` | `5000` | total cap (`503 { error: 'full' }` beyond) |
+| `NOTIFY_CREATE_LIMIT` | `5` | new subscriptions per hour per IP (each downloads one export from the university; campus Wi-Fi users may share an IP); `0` = no limit |
+| `NOTIFY_MANAGE_LIMIT` | `60` | subscription updates and deletions per hour per IP; `0` = no limit |
 | `APNS_KEY_P8`, `APNS_KEY_ID`, `APNS_TEAM_ID` | empty | APNs key file name, its key ID, your team ID (iOS refused without them) |
 | `NOTIFY_IOS_BUNDLE_IDS` | empty | comma-separated iOS bundle IDs allowed as APNs topic, first = default (iOS refused if empty) |
 | `FCM_SERVICE_ACCOUNT` | empty | Firebase service account JSON file name (Android refused without it) |
@@ -176,16 +194,20 @@ mounts `./keys` read-only in the container; the files must be readable by its us
 
 ## Deploying
 
-Every push to `main` builds a multi-arch image (amd64 + arm64) and publishes it to
+Every push to `main` or `dev` builds a multi-arch image (amd64 + arm64) and publishes it to
 `ghcr.io/geoffreygx/beaconserver`. See `.github/workflows/docker.yml`.
+
+Branches work like the app's: `dev` is the integration branch (work on it or on a feature branch
+off it, and open pull requests against it); `main` is released code, updated by merging `dev` into it.
 
 | Tag | Points to |
 |---|---|
 | `latest` | the newest release |
 | `1.2.3`, `1.2`, `1` | a release, its newest patch, its newest minor |
 | `main`, `sha-<commit>` | every push to `main` (for testing; not releases) |
+| `dev` | the newest push to `dev` (for a dev / staging server; never a release) |
 
-**Releasing:** bump `"version"` in `package.json` (semver) and push to `main`. When that version has
+**Releasing:** bump `"version"` in `package.json` (semver) and merge `dev` into `main`. When that version has
 no `v…` tag yet, CI publishes the version tags and `latest`, then creates the `v1.2.3` git tag and a
 GitHub release. A pre-release (`1.3.0-beta.1`) only gets its own tag, never `latest`. Pull requests
 are tested and built, not published.

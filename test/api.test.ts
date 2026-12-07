@@ -2,6 +2,7 @@ import { beforeAll, describe, expect, test } from 'bun:test';
 import { mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import pkg from '../package.json';
 
 process.env.ADMIN_PASSWORD = 'test-password';
 process.env.DATA_DIR = mkdtempSync(join(tmpdir(), 'beacon-test-'));
@@ -36,6 +37,43 @@ describe('auth', () => {
     const bad = await app.request('/admin/api/login', { method: 'POST', body: JSON.stringify({ password: 'nope' }) });
     expect(bad.status).toBe(401);
     expect((await app.request('/admin/api/analytics/summary')).status).toBe(401);
+  });
+
+  test('every admin route needs a session, also with odd paths (Hono middleware-bypass advisories)', async () => {
+    const paths = [
+      '/admin/api/modules',
+      '/admin/api/analytics/summary',
+      '/admin/api/content/files',
+      '/admin/api/content/meta',
+      '/admin/api/legal',
+      '/admin/api/notify/summary',
+      '/admin/api/analytics/summary%0A',
+      '/admin/api/analytics/summary%0D',
+      '/admin/api/analytics/summary%E2%80%A8',
+      '/admin/api//analytics/summary',
+      '/admin/api/./analytics/summary',
+      '/admin/api/ANALYTICS/summary',
+    ];
+    for (const path of paths) {
+      const status = (await app.request(path)).status;
+      expect([401, 404]).toContain(status);
+    }
+    for (const method of ['PUT', 'DELETE', 'POST']) {
+      const res = await app.request('/admin/api/content/files/x.json', { method, body: '{}' });
+      expect(res.status).toBe(401);
+    }
+  });
+
+  test('the dashboard never serves files outside admin/', async () => {
+    for (const path of [
+      '/admin/../package.json',
+      '/admin/%2e%2e/package.json',
+      '/admin/..%2fpackage.json',
+      '/admin/%2e%2e%5cpackage.json',
+    ]) {
+      const res = await app.request(path);
+      expect(await res.text()).not.toContain('"beacon-server"');
+    }
   });
   test('requires the CSRF header on writes', async () => {
     const res = await app.request('/admin/api/content/meta', { method: 'PUT', headers: { cookie }, body: '{}' });
@@ -72,7 +110,11 @@ describe('auth', () => {
 
   test('a signed-in admin sees the IP the server reads for them', async () => {
     expect(await (await app.request('/admin/api/session')).json()).toEqual({ loggedIn: false });
-    expect(await (await admin('/session')).json()).toEqual({ loggedIn: true, ip: 'unknown' });
+    const session = (await (await admin('/session')).json()) as Record<string, unknown>;
+    expect(session).toMatchObject({ loggedIn: true, ip: 'unknown', version: pkg.version });
+    expect(
+      session.commit === null || (typeof session.commit === 'string' && /^[0-9a-f]{40}$/.test(session.commit)),
+    ).toBe(true);
   });
 });
 
@@ -190,6 +232,37 @@ describe('analytics', () => {
     const keys = s.platforms.map((p: any) => p.key);
     expect(keys).toEqual(expect.arrayContaining(['watchos', 'wearos', 'other']));
     expect(keys).not.toContain('tizen');
+  });
+});
+
+describe('analytics retention', () => {
+  test('activity after 400 days; installs unused for 400 days or 25 months after their first ping', async () => {
+    const { pruneAnalytics } = await import('../src/modules/analytics');
+    const local = openDatabase(mkdtempSync(join(tmpdir(), 'beacon-prune-')));
+    migrate(local, modules);
+    const install = local.query(
+      `INSERT INTO installs (id, first_day, last_day, last_seen, app_version, platform) VALUES (?, ?, ?, 0, '1.0.0', 'ios')`,
+    );
+    const activity = local.query(
+      `INSERT INTO activity (day, install_id, app_version, platform) VALUES (?, ?, '1.0.0', 'ios')`,
+    );
+    install.run('recent', '2026-01-10', '2026-12-01'); // kept
+    install.run('unused', '2025-01-01', '2025-11-01'); // last ping 401 days ago
+    install.run('too-old', '2024-11-06', '2026-12-01'); // first ping 761 days ago, still active
+    activity.run('2026-12-01', 'recent');
+    activity.run('2025-11-01', 'unused');
+    activity.run('2026-12-01', 'too-old');
+    activity.run('2025-12-01', 'recent'); // 371 days: kept
+    activity.run('2025-11-30', 'recent'); // 372 days: kept
+    activity.run('2025-10-01', 'recent'); // 432 days: dropped
+
+    expect(pruneAnalytics(local, '2026-12-07', 400)).toEqual({ activity: 1, installs: 2 });
+    expect(local.query('SELECT id FROM installs').all()).toEqual([{ id: 'recent' }]);
+    expect(local.query('SELECT day FROM activity ORDER BY day').all()).toEqual([
+      { day: '2025-11-30' },
+      { day: '2025-12-01' },
+      { day: '2026-12-01' },
+    ]);
   });
 });
 

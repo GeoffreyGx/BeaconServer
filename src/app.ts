@@ -1,10 +1,11 @@
 // Builds the HTTP app: public API under /v1/<module>, the dashboard under /admin.
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { getConnInfo, serveStatic } from 'hono/bun';
 import { cors } from 'hono/cors';
 import { secureHeaders } from 'hono/secure-headers';
 import { createAuth, requireAdmin } from './lib/auth';
+import { build } from './lib/build';
 import { clientIp } from './lib/clientIp';
 import { rateLimit } from './lib/rateLimit';
 import type { Env, Module, ModuleContext } from './module';
@@ -20,7 +21,7 @@ export function createApp(modules: Module[], ctx: ModuleContext) {
   app.use('*', async (c, next) => {
     let socketIp: string | undefined;
     try {
-      socketIp = getConnInfo(c).remote.address;
+      socketIp = getConnInfo(c as Context).remote.address;
     } catch {
       // No socket info (e.g. app.request() in tests).
     }
@@ -56,9 +57,12 @@ export function createApp(modules: Module[], ctx: ModuleContext) {
     auth.logout(c);
     return c.json({ ok: true });
   });
-  // A signed-in admin also sees the IP the server reads for them, to check TRUST_PROXY.
+  // A signed-in admin also sees the IP the server reads for them (to check TRUST_PROXY) and what the
+  // server was built from.
   admin.get('/session', (c) =>
-    auth.isLoggedIn(c) ? c.json({ loggedIn: true, ip: c.get('ip') }) : c.json({ loggedIn: false }),
+    auth.isLoggedIn(c)
+      ? c.json({ loggedIn: true, ip: c.get('ip'), version: build.version, commit: build.commit })
+      : c.json({ loggedIn: false }),
   );
   admin.use('*', requireAdmin(auth));
   admin.get('/modules', (c) => c.json({ modules: modules.map((m) => m.name) }));
@@ -83,7 +87,11 @@ export function createApp(modules: Module[], ctx: ModuleContext) {
     },
   });
   const apiHeaders = secureHeaders();
-  app.use('/admin/*', (c, next) => (c.req.path.startsWith('/admin/api/') ? apiHeaders(c, next) : pageHeaders(c, next)));
+  app.use('/admin/*', (c, next) =>
+    c.req.path.startsWith('/admin/api/')
+      ? apiHeaders(c as Context<Env, string>, next)
+      : pageHeaders(c as Context<Env, string>, next),
+  );
   app.route('/admin/api', admin);
   app.get('/admin', (c) => c.redirect('/admin/'));
   app.use(
