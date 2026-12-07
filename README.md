@@ -32,7 +32,7 @@ DATA_DIR=./demo-data ADMIN_PASSWORD=demo-password bun dev
 | GET | `/v1/legal/:doc` | current `privacy` or `terms` document (404 until one is uploaded); `X-Legal-Version` header |
 | GET | `/v1/legal/:doc/versions/:version` | a specific version, cacheable forever |
 | | `…?format=html` | on both routes above: Markdown / text rendered as a standalone, mobile-friendly web page (HTML and PDF are served as uploaded); `?format=raw` is the default |
-| POST | `/v1/notify/subscriptions` | `{ platform: 'ios'\|'android', pushToken, apnsEnv?, bundleId?, hash, lang, texts: { changedTitle, changedBody, refreshTitle, refreshBody }, appVersion }` → 201 `{ id, secret, status }` (5 / hour / IP) |
+| POST | `/v1/notify/subscriptions` | `{ platform: 'ios'\|'android', pushToken, apnsEnv?, bundleId?, hash, lang, texts: { changedTitle, changedBody, refreshTitle, refreshBody }, appVersion, details? }` → 201 `{ id, secret, status }` (5 / hour / IP) |
 | PUT | `/v1/notify/subscriptions/:id` | `Authorization: Bearer <secret>`, any subset of the fields above (`{}` = heartbeat) → 200 `{ status: 'active'\|'refresh' }` |
 | DELETE | `/v1/notify/subscriptions/:id` | `Authorization: Bearer <secret>` → 204 (PUT + DELETE: 60 / hour / IP) |
 
@@ -95,6 +95,15 @@ A change (a class added, removed or moved within the next 4 weeks, holidays and 
 out) must be seen on 2 polls in a row; it's then pushed (APNs / FCM directly, the texts the app
 sent), at most once per 30 min per subscription, never between 22:00 and 7:00 (sent at 7:00).
 
+**Detailed pushes** (optional `details` field, `null` turns them off): `{ added, removed, moved, more, locale,
+weekdays?, months? }`, line templates already translated by the app (`{day}` `{time}` `{subject}` `{room}`;
+`moved`: `{day}` `{subject}` `{from}` `{to}`; `more`: `{count}`, always ≥ 2), the locale of the day labels
+and, for languages `Intl` doesn't know, 7 short weekday names (Sunday first) and 12 short month names. The
+push body is then one line per class added, removed (cancelled classes are absent from the export) or moved
+(same subject and group, less than a week away, another time or room), at most 5 lines (4 + `more`),
+describing the net change since the last push to that subscription; a change undone before it went out
+sends nothing. If anything is missing, the generic `changedBody` is sent.
+
 Errors: `400 { error: 'invalid', field }`, `401` bad secret, `404` unknown id, `422 { error: 'platform' }`
 (APNs / FCM not configured), `422 { error: 'feed' }` (404, not an ICS, no `X-WR-CALDESC`),
 `502 { error: 'upstream' }` (university unreachable), `503 { error: 'full' | 'paused' | 'disabled' }`.
@@ -105,9 +114,11 @@ answers 404 / not-an-ICS 3 times in a row, with no other hash to fall back on). 
 `edt-refresh` push is sent; the app should send a new `hash` with PUT. A new device token replaces
 the subscription that had it (one subscription per device).
 
-Stored: per feed, sha256 of the name and `{ start, end, sha256(title) }` of the next 4 weeks; per
+Stored: per feed, sha256 of the name and `{ start, end, sha256(title) }` of the next 4 weeks, and,
+only while one of its subscriptions sent `details`, each class's subject, room and group, encrypted; per
 subscription, the hash and push token encrypted with AES-256-GCM (key in `DATA_DIR/notify-key`),
-sha256 of the secret, platform, APNs env / bundle id, language, texts, app version, dates. Never
+sha256 of the secret, platform, APNs env / bundle id, language, texts, detail templates, app version,
+dates, and while a detailed push is due, the classes it was last notified about (encrypted). Never
 logged: hashes, tokens, secrets, export URLs. Deleted on DELETE, dead push token, 60 days without
 a PUT, 30 days in `refresh`; feeds without subscriptions go with them.
 

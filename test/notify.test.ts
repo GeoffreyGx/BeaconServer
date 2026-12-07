@@ -987,6 +987,157 @@ describe('notifications', () => {
 });
 
 // =====================================================================================================
+describe('detailed notifications', () => {
+  const DETAILS = {
+    added: '➕ {day} · Nouveau : {subject}, {time}, {room}',
+    removed: '❌ {day} · Annulé ou retiré : {subject}, {time}',
+    moved: '🔁 {day} · {subject} : {from} → {to}',
+    more: '+{count} autres changements',
+    locale: 'fr-FR',
+  };
+  /** Changes the feed, then polls twice (pending, confirmed) and dispatches. */
+  const change = async (h: ReturnType<typeof setup>, hash: string, events: Ev[], at: number) => {
+    feeds.set(hash, { body: ics({ events }) });
+    await h.tickAt(at);
+    await h.tickAt(at + 11 * MINUTE);
+  };
+
+  test('a move, a removal and an addition, one line each, oldest class first', async () => {
+    const h = setup();
+    const hash = newHash(ics({ events: classes(MON_10H) }));
+    const { id } = await h.subscribe(hash, { details: DETAILS });
+    expect(h.feedRows()[0].details_enc).not.toBeNull();
+    const next = classes(MON_10H);
+    next[2] = { ...next[2]!, start: next[2]!.start + HOUR }; // SYSTÈMES, Tue 15, 10:00 → 11:00
+    next[1] = { ...next[1]!, desc: next[1]!.desc.replace('C 022', 'C 024') }; // room only
+    next.splice(3, 1); // ANGLAIS, Tue 22 at 10:00: gone
+    next.push({ start: MON_10H + 3 * DAY, desc: 'Matière : SOUTIEN\nSalle : S9\nType : TD\n' });
+    await change(h, hash, next, MON_10H + 11 * MINUTE);
+    expect(h.sent.map((s) => s.msg)).toEqual([
+      {
+        type: 'edt-change',
+        title: TEXTS.changedTitle,
+        body: [
+          '🔁 Mer. 9 déc. · ALGORITHMIQUE\\, SU A : C 022 → C 024', // the fixture's own escaping
+          '➕ Jeu. 10 déc. · Nouveau : SOUTIEN, 10:00, S9',
+          '🔁 Mar. 15 déc. · SYSTÈMES A : 10:00 → 11:00',
+          '❌ Mar. 22 déc. · Annulé ou retiré : ANGLAIS A, 10:00',
+        ].join('\n'),
+      },
+    ]);
+    expect(h.subRow(id).base_enc).toBeNull();
+    // Stored encrypted only.
+    const dump = JSON.stringify([h.db.query('SELECT * FROM notify_feeds').all(), h.subRow(id)]);
+    for (const word of ['RÉSEAUX', 'SOUTIEN', 'ANGLAIS', 'C 024']) expect(dump).not.toContain(word);
+  });
+
+  test('changes add up while a push waits; a change undone sends nothing', async () => {
+    const h = setup();
+    h.clock.t = paris(7, 21, 30);
+    const t0 = paris(7, 21, 30);
+    const hash = newHash(ics({ events: classes(t0) }));
+    const { id } = await h.subscribe(hash, { details: DETAILS });
+    const moved = classes(t0).map((e, i) => (i === 2 ? { ...e, start: e.start + HOUR } : e));
+    feeds.set(hash, { body: ics({ events: moved }) });
+    await h.tickAt(h.feedRows()[0].next_poll_at); // pending
+    await h.tickAt(h.feedRows()[0].next_poll_at); // confirmed during quiet hours
+    expect(h.subRow(id).base_enc).not.toBeNull();
+    const twice = moved.map((e, i) => (i === 2 ? { ...e, start: e.start + HOUR } : e));
+    feeds.set(hash, { body: ics({ events: twice }) });
+    await h.tickAt(h.feedRows()[0].next_poll_at);
+    await h.tickAt(h.feedRows()[0].next_poll_at);
+    await h.tickAt(paris(8, 7, 0));
+    // One line from the state last notified: 21:30 → 23:30, not two moves.
+    expect(h.sent.map((s) => s.msg.body)).toEqual(['🔁 Mar. 15 déc. · SYSTÈMES A : 21:30 → 23:30']);
+  });
+
+  test('a change undone before the push could go out sends nothing', async () => {
+    const h = setup();
+    const t0 = paris(7, 21, 30);
+    h.clock.t = t0;
+    const hash = newHash(ics({ events: classes(t0) }));
+    const { id } = await h.subscribe(hash, { details: DETAILS });
+    const poll = () => h.tickAt(h.feedRows()[0].next_poll_at);
+    feeds.set(hash, {
+      body: ics({ events: classes(t0).map((e, i) => (i === 2 ? { ...e, start: e.start + HOUR } : e)) }),
+    });
+    await poll();
+    await poll(); // confirmed at night
+    expect(h.subRow(id).change_due).toBe(1);
+    feeds.set(hash, { body: ics({ events: classes(t0) }) });
+    await poll();
+    await poll(); // back to how it was
+    await h.tickAt(paris(8, 7, 0));
+    expect(h.sent).toHaveLength(0);
+    expect(h.subRow(id).change_due).toBe(0);
+    expect(h.subRow(id).base_enc).toBeNull();
+  });
+
+  test('too many changes: 4 lines and a count; Latin day names; generic without details', async () => {
+    const h = setup();
+    const hash = newHash(ics({ events: classes(MON_10H) }));
+    const latin = await h.subscribe(hash, {
+      details: {
+        ...DETAILS,
+        locale: 'la',
+        weekdays: ['Sol.', 'Lun.', 'Mart.', 'Merc.', 'Iov.', 'Ven.', 'Sat.'],
+        months: ['Ian.', 'Feb.', 'Mart.', 'Apr.', 'Mai.', 'Iun.', 'Iul.', 'Aug.', 'Sept.', 'Oct.', 'Nov.', 'Dec.'],
+      },
+    });
+    const plain = await h.subscribe(hash);
+    const extra = [1, 2, 3, 4, 5, 6].map((d) => ({
+      start: MON_10H + d * DAY + 4 * HOUR,
+      desc: `Matière : EXTRA ${d}`,
+    }));
+    await change(h, hash, [...classes(MON_10H), ...extra], MON_10H + 11 * MINUTE);
+    const bodies = new Map(h.sent.map((s) => [s.target.token, s.msg.body]));
+    const lines = [...bodies.values()].find((b) => b.includes('EXTRA'))!.split('\n');
+    expect(lines).toEqual([
+      '➕ Mart. 8 Dec. · Nouveau : EXTRA 1, 14:00, —',
+      '➕ Merc. 9 Dec. · Nouveau : EXTRA 2, 14:00, —',
+      '➕ Iov. 10 Dec. · Nouveau : EXTRA 3, 14:00, —',
+      '➕ Ven. 11 Dec. · Nouveau : EXTRA 4, 14:00, —',
+      '+2 autres changements',
+    ]);
+    expect([...bodies.values()]).toContain(TEXTS.changedBody);
+    expect(h.sent).toHaveLength(2);
+    expect(h.subRow(latin.id)).toBeTruthy();
+    expect(h.subRow(plain.id)).toBeTruthy();
+  });
+
+  test('details on and off: the feed keeps readable info only while someone wants it', async () => {
+    const h = setup();
+    const hash = newHash(ics({ events: classes(MON_10H) }));
+    const { id, secret } = await h.subscribe(hash);
+    expect(h.feedRows()[0].details_enc).toBeNull();
+    expect((await h.put(id, secret, { details: DETAILS })).status).toBe(200);
+    await h.tickAt(MON_10H + 11 * MINUTE);
+    expect(h.feedRows()[0].details_enc).not.toBeNull();
+    expect((await h.put(id, secret, { details: null })).status).toBe(200);
+    expect(h.feedRows()[0].details_enc).toBeNull();
+    expect(h.subRow(id).details_json).toBeNull();
+  });
+
+  test('validation of details', async () => {
+    const h = setup();
+    const hash = newHash(ics({ events: classes(MON_10H) }));
+    const bad = async (details: unknown, field: string) => {
+      const res = await h.post(subBody(hash, { details }));
+      expect(res.status).toBe(400);
+      expect(await res.json()).toEqual({ error: 'invalid', field });
+    };
+    await bad('x', 'details');
+    await bad({ ...DETAILS, added: '' }, 'details.added');
+    await bad({ ...DETAILS, more: 'a\nb' }, 'details.more');
+    await bad({ ...DETAILS, moved: 'x'.repeat(201) }, 'details.moved');
+    await bad({ ...DETAILS, locale: 'fr FR' }, 'details.locale');
+    await bad({ ...DETAILS, weekdays: ['a'] }, 'details.weekdays');
+    await bad({ ...DETAILS, months: Array(12).fill('') }, 'details.months');
+    expect((await h.post(subBody(hash, { details: null }))).status).toBe(201);
+  });
+});
+
+// =====================================================================================================
 describe('poller', () => {
   test('an export without ETag / Last-Modified (the real one): full download at the normal cadence, no error', async () => {
     const h = setup();

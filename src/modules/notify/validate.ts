@@ -1,5 +1,6 @@
 // Validation of the public API's input (POST / PUT /v1/notify/subscriptions) and of the dashboard's
 // test notification: lengths, formats, allow-lists. Nothing here touches the database or the network.
+import type { DetailTexts } from './details';
 import type { PushMessage, PushTarget } from './push';
 
 export type Texts = { changedTitle: string; changedBody: string; refreshTitle: string; refreshBody: string };
@@ -12,9 +13,12 @@ export type Fields = {
   lang: string;
   texts: Texts;
   appVersion: string;
+  /** Detailed pushes (optional; null turns them off). */
+  details: DetailTexts | null;
 };
 
 const TEXT_KEYS = ['changedTitle', 'changedBody', 'refreshTitle', 'refreshBody'] as const;
+const DETAIL_KEYS = ['added', 'removed', 'moved', 'more'] as const;
 // eslint-disable-next-line no-control-regex -- rejecting control characters is the point
 const CONTROL_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
 const LANG_RE = /^[A-Za-z]{2,3}(?:[-_][A-Za-z0-9]{1,8}){0,3}$/;
@@ -73,7 +77,39 @@ export function parseFields(body: unknown, hashRe: RegExp): { fields: Partial<Fi
     }
     f.texts = texts;
   }
+  if (b.details !== undefined) {
+    const details = parseDetails(b.details);
+    if (typeof details === 'string') return { invalid: details };
+    f.details = details;
+  }
   return { fields: f };
+}
+
+const text = (v: unknown, max: number) =>
+  typeof v === 'string' && v.trim() !== '' && [...v].length <= max && !CONTROL_RE.test(v);
+
+/** The `details` templates, or the name of the invalid field. */
+function parseDetails(v: unknown): DetailTexts | null | string {
+  if (v === null) return null;
+  if (typeof v !== 'object' || Array.isArray(v)) return 'details';
+  const d = v as Record<string, unknown>;
+  const out = {} as DetailTexts;
+  for (const k of DETAIL_KEYS) {
+    if (!text(d[k], 200)) return `details.${k}`;
+    out[k] = d[k] as string;
+  }
+  if (typeof d.locale !== 'string' || !LANG_RE.test(d.locale)) return 'details.locale';
+  out.locale = d.locale;
+  const names = (k: 'weekdays' | 'months', n: number) => {
+    const list = d[k];
+    if (list === undefined) return true;
+    if (!Array.isArray(list) || list.length !== n || !list.every((x) => text(x, 24))) return false;
+    out[k] = list as string[];
+    return true;
+  };
+  if (!names('weekdays', 7)) return 'details.weekdays';
+  if (!names('months', 12)) return 'details.months';
+  return out;
 }
 
 /** Platform-specific checks and defaults, once every required field is there. */
@@ -81,10 +117,11 @@ export function completeFields(f: Partial<Fields>, iosBundleIds: string[]): { fi
   const platform = f.platform!;
   const token = f.pushToken!;
   if (!(platform === 'ios' ? APNS_TOKEN_RE : FCM_TOKEN_RE).test(token)) return { invalid: 'pushToken' };
-  if (platform === 'android') return { fields: { ...(f as Fields), apnsEnv: null, bundleId: null } };
+  if (platform === 'android')
+    return { fields: { ...(f as Fields), apnsEnv: null, bundleId: null, details: f.details ?? null } };
   const bundleId = f.bundleId ?? iosBundleIds[0] ?? null;
   if (bundleId && !iosBundleIds.includes(bundleId)) return { invalid: 'bundleId' };
-  return { fields: { ...(f as Fields), apnsEnv: f.apnsEnv ?? 'production', bundleId } };
+  return { fields: { ...(f as Fields), apnsEnv: f.apnsEnv ?? 'production', bundleId, details: f.details ?? null } };
 }
 
 /** A test notification sent from the dashboard: one device, nothing stored. */
