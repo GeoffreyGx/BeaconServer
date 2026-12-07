@@ -198,6 +198,37 @@ describe('analytics', () => {
   });
 });
 
+describe('analytics retention', () => {
+  test('activity after 400 days; installs unused for 400 days or 25 months after their first ping', async () => {
+    const { pruneAnalytics } = await import('../src/modules/analytics');
+    const local = openDatabase(mkdtempSync(join(tmpdir(), 'beacon-prune-')));
+    migrate(local, modules);
+    const install = local.query(
+      `INSERT INTO installs (id, first_day, last_day, last_seen, app_version, platform) VALUES (?, ?, ?, 0, '1.0.0', 'ios')`,
+    );
+    const activity = local.query(
+      `INSERT INTO activity (day, install_id, app_version, platform) VALUES (?, ?, '1.0.0', 'ios')`,
+    );
+    install.run('recent', '2026-01-10', '2026-12-01'); // kept
+    install.run('unused', '2025-01-01', '2025-11-01'); // last ping 401 days ago
+    install.run('too-old', '2024-11-06', '2026-12-01'); // first ping 761 days ago, still active
+    activity.run('2026-12-01', 'recent');
+    activity.run('2025-11-01', 'unused');
+    activity.run('2026-12-01', 'too-old');
+    activity.run('2025-12-01', 'recent'); // 371 days: kept
+    activity.run('2025-11-30', 'recent'); // 372 days: kept
+    activity.run('2025-10-01', 'recent'); // 432 days: dropped
+
+    expect(pruneAnalytics(local, '2026-12-07', 400)).toEqual({ activity: 1, installs: 2 });
+    expect(local.query('SELECT id FROM installs').all()).toEqual([{ id: 'recent' }]);
+    expect(local.query('SELECT day FROM activity ORDER BY day').all()).toEqual([
+      { day: '2025-11-30' },
+      { day: '2025-12-01' },
+      { day: '2026-12-01' },
+    ]);
+  });
+});
+
 describe('legal', () => {
   const upload = (doc: string, body: string, type = 'text/markdown') =>
     admin(`/legal/${doc}`, { method: 'POST', headers: { 'content-type': type }, body });

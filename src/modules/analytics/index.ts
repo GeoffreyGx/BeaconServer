@@ -4,6 +4,11 @@
 // any account), the app version/build, the platform and the OS version. No IP address, account,
 // location or content is stored. Users can opt out in the app, which also deletes the install's rows.
 //
+// Retention (CNIL guidelines on audience measurement exempt from consent: identifier ≤ 13 months,
+// data ≤ 25 months): daily activity rows go after RETENTION_DAYS (400); an install is deleted, with its
+// activity, once unused for RETENTION_DAYS or MAX_INSTALL_DAYS (25 months) after its first day. The app
+// itself replaces its ID every 13 months (Beacon src/lib/analytics.ts).
+//
 // Public:
 //   POST   /v1/analytics/ping           { id, version, build?, platform, os? } → 204
 //          platform: ios | android | watchos | wearos | web (anything else is stored as "other")
@@ -18,6 +23,24 @@ import type { Module } from '../../module';
 import { addDays, compareVersions, dayInZone } from './util';
 
 const ID_RE = /^[A-Za-z0-9-]{16,64}$/;
+
+/** 25 months: no install record (nor its activity) is kept longer than this after its first ping. */
+export const MAX_INSTALL_DAYS = 760;
+
+/** Deletes old activity rows and old installs (see the header). `today` is a YYYY-MM-DD day. */
+export function pruneAnalytics(db: Database, today: string, retentionDays: number) {
+  const cutoff = addDays(today, -retentionDays);
+  const firstCutoff = addDays(today, -MAX_INSTALL_DAYS);
+  return transaction(db, () => {
+    const old = `SELECT id FROM installs WHERE last_day < ? OR first_day < ?`;
+    db.query(`DELETE FROM activity WHERE install_id IN (${old})`).run(cutoff, firstCutoff);
+    const installs = db
+      .query(`DELETE FROM installs WHERE last_day < ? OR first_day < ?`)
+      .run(cutoff, firstCutoff).changes;
+    const activity = db.query('DELETE FROM activity WHERE day < ?').run(cutoff).changes;
+    return { activity, installs };
+  });
+}
 const VERSION_RE = /^[0-9A-Za-z.+-]{1,32}$/;
 const PLATFORMS = new Set(['ios', 'android', 'watchos', 'wearos', 'web', 'other']);
 
@@ -140,9 +163,8 @@ export function analyticsModule(): Module {
 
     start({ db, config }) {
       const prune = () => {
-        const cutoff = addDays(dayInZone(Date.now(), config.timeZone), -config.retentionDays);
-        const { changes } = db.query('DELETE FROM activity WHERE day < ?').run(cutoff);
-        if (changes) console.log(`[analytics] pruned ${changes} activity rows before ${cutoff}`);
+        const { activity, installs } = pruneAnalytics(db, dayInZone(Date.now(), config.timeZone), config.retentionDays);
+        if (activity || installs) console.log(`[analytics] pruned ${activity} activity rows and ${installs} installs`);
       };
       prune();
       setInterval(prune, 24 * 3600_000).unref();

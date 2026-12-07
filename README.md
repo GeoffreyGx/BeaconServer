@@ -65,7 +65,9 @@ The app sends at most one ping a day: a random install ID created on the device,
 version/build, the platform (`ios`, `android`, `watchos`, `wearos` or `web`; anything else is stored
 as `other`) and the OS version. A watch app counts as its own install: give it its own ID. The backend stores no IP address (the IP is only
 held in memory for rate limiting), no account and no content. Per-day activity rows are pruned
-after `RETENTION_DAYS` (default 400); the installs table is kept for the total user count.
+after `RETENTION_DAYS` (default 400); an install is deleted with its activity once unused for
+`RETENTION_DAYS`, or 25 months after its first ping (the CNIL's limits for audience measurement exempt
+from consent; the app also replaces its ID every 13 months), so the total user count covers that period.
 
 Dashboard numbers:
 - **Total users**: installs ever seen (opted-out installs are deleted).
@@ -171,7 +173,7 @@ Environment variables (`.env`, see `.env.example`):
 | `PORT` | `3000` | |
 | `DATA_DIR` | `./data` | database, session secret, `content/`, `manifest-meta.json`, `notify-key` |
 | `TIME_ZONE` | `Europe/Paris` | how "days" are counted (analytics, notification cadence and quiet hours) |
-| `RETENTION_DAYS` | `400` | how long daily activity rows are kept |
+| `RETENTION_DAYS` | `400` | how long daily activity rows, and installs since their last ping, are kept |
 | `TRUST_PROXY` | `0` | number of reverse proxies in front of the server, so rate limiting reads the client's IP from `X-Forwarded-For` (see Deploying) |
 | `PUBLIC_URL` | empty | base of the manifest's file URLs, e.g. `https://api.example.com` (empty = relative) |
 | `NOTIFY_ENABLED` | `0` | `1` turns timetable notifications on (only with the university's agreement) |
