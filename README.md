@@ -176,16 +176,20 @@ mounts `./keys` read-only in the container; the files must be readable by its us
 
 ## Deploying
 
-Every push to `main` builds a multi-arch image (amd64 + arm64) and publishes it to
+Every push to `main` or `dev` builds a multi-arch image (amd64 + arm64) and publishes it to
 `ghcr.io/geoffreygx/beaconserver`. See `.github/workflows/docker.yml`.
+
+Branches work like the app's: `dev` is the integration branch (work on it or on a feature branch
+off it, and open pull requests against it); `main` is released code, updated by merging `dev` into it.
 
 | Tag | Points to |
 |---|---|
 | `latest` | the newest release |
 | `1.2.3`, `1.2`, `1` | a release, its newest patch, its newest minor |
 | `main`, `sha-<commit>` | every push to `main` (for testing; not releases) |
+| `dev` | the newest push to `dev` (for a dev / staging server; never a release) |
 
-**Releasing:** bump `"version"` in `package.json` (semver) and push to `main`. When that version has
+**Releasing:** bump `"version"` in `package.json` (semver) and merge `dev` into `main`. When that version has
 no `v…` tag yet, CI publishes the version tags and `latest`, then creates the `v1.2.3` git tag and a
 GitHub release. A pre-release (`1.3.0-beta.1`) only gets its own tag, never `latest`. Pull requests
 are tested and built, not published.

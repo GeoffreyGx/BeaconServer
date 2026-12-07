@@ -4,7 +4,7 @@
 
 services:
   beacon:
-    image: ghcr.io/geoffreygx/beaconserver:latest # newest release; or pin one, e.g. :1.2
+    image: ghcr.io/geoffreygx/beaconserver:latest # newest release; or pin one, e.g. :1.2 (:dev = newest dev push)
     # build: . # to build from this checkout instead
     restart: unless-stopped
     init: true

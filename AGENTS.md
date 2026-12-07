@@ -98,6 +98,11 @@ test/                    API tests (api.test.ts), lib helpers (lib.test.ts), ren
 Docker image (`docker build -t beacon-server .`), data in the `/data` volume, behind HTTPS with
 `TRUST_PROXY=1`. Details in the README.
 
+**Branches**: `main` = released code, `dev` = integration branch (same as the app). Work on `dev`
+or a feature branch off it; pull requests target **`dev`**. Never commit to or merge into `main`
+unless the maintainer says so. Pushes to `dev` publish the `dev` image tag (for a dev server), never
+a release.
+
 **Releases come from `package.json`**: pushing a new `"version"` to `main` publishes images
 `1.2.3` / `1.2` / `1` / `latest` and creates the `v1.2.3` tag and GitHub release. Only bump it when
 the maintainer asks for a release.
