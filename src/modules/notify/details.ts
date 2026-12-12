@@ -13,7 +13,7 @@
 // cancellation is a removal. The lines are built from templates the app sends, already translated
 // (the same texts as its change history, with an emoji in front).
 import type { IcsEvent } from './ics';
-import { WINDOW_MS, type SnapEvent, type Snapshot } from './snapshot';
+import { onWeekend, WINDOW_MS, type SnapEvent, type Snapshot } from './snapshot';
 import { DAY, zonedParts } from './time';
 
 /** [subject, room, group] of a class, read from its title like the app does. */
@@ -75,12 +75,19 @@ export type Change =
   { kind: 'added' | 'removed'; event: SnapEvent } | { kind: 'moved'; before: SnapEvent; after: SnapEvent };
 
 /**
- * Net changes from `base` to `ref` among classes that haven't started, on the window both cover.
+ * Net changes from `base` to `ref` among classes that haven't started, on the window both cover
+ * (weekend classes left out).
  * null when a class has no readable info (then the push stays generic).
  */
-export function diffDetails(base: Base, ref: Snapshot, refInfo: InfoMap, now: number): Change[] | null {
+export function diffDetails(
+  base: Base,
+  ref: Snapshot,
+  refInfo: InfoMap,
+  now: number,
+  timeZone: string,
+): Change[] | null {
   const end = Math.min(base.at, ref.at, now) + WINDOW_MS;
-  const inRange = (e: SnapEvent) => e[0] >= now && e[0] < end;
+  const inRange = (e: SnapEvent) => e[0] >= now && e[0] < end && !onWeekend(e[0], timeZone);
   let old = base.events.filter(inRange);
   let next = ref.events.filter(inRange);
   const info = (e: SnapEvent, map: InfoMap) => map[e[2]] ?? null;

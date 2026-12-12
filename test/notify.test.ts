@@ -17,6 +17,7 @@ const { createApp } = await import('../src/app');
 const { notifyModule } = await import('../src/modules/notify');
 const { parseIcs, parseCaldesc, frenchMonth } = await import('../src/modules/notify/ics');
 const { toSnapshot, sameOnSharedWindow, isIgnored } = await import('../src/modules/notify/snapshot');
+import type { SnapEvent } from '../src/modules/notify/snapshot';
 const { Apns, Fcm } = await import('../src/modules/notify/push');
 const { Gate } = await import('../src/modules/notify/upstream');
 import type { NotifyModuleOptions } from '../src/modules/notify';
@@ -429,7 +430,7 @@ describe('ICS parser', () => {
     ]);
     // The travel slot (no accent) and the holiday are not classes.
     expect(cal.events.map(isIgnored)).toEqual([false, true, false, true]);
-    const snap = toSnapshot(cal.events, Date.UTC(2026, 11, 1));
+    const snap = toSnapshot(cal.events, Date.UTC(2026, 11, 1), 'Europe/Paris');
     expect(snap.events.map((e) => e[0])).toEqual([Date.UTC(2026, 11, 1, 12), Date.UTC(2026, 11, 2, 8)]);
   });
 
@@ -522,9 +523,10 @@ describe('ICS parser', () => {
 
 // =====================================================================================================
 describe('change detection', () => {
+  const TZ = 'Europe/Paris';
   const t0 = MON_10H;
   const snap = (events: Ev[], at: number, stamp?: string) =>
-    toSnapshot(parseIcs(ics({ events, stamp }), 'Europe/Paris')!.events, at);
+    toSnapshot(parseIcs(ics({ events, stamp }), 'Europe/Paris')!.events, at, 'Europe/Paris');
 
   test('only DTSTAMP changed: no change', () => {
     expect(
@@ -532,6 +534,7 @@ describe('change detection', () => {
         snap(classes(t0), t0),
         snap(classes(t0), t0 + 10 * MINUTE, '20261207T101010Z'),
         t0 + 10 * MINUTE,
+        TZ,
       ),
     ).toBe(true);
   });
@@ -543,7 +546,7 @@ describe('change detection', () => {
     const after = snap([...classes(t0), { start: t0 + 29 * DAY, desc: 'Matière : NOUVEAU' }], later);
     expect(before.events).toHaveLength(4);
     expect(after.events).toHaveLength(3);
-    expect(sameOnSharedWindow(before, after, later)).toBe(true);
+    expect(sameOnSharedWindow(before, after, later, TZ)).toBe(true);
   });
 
   test('a class moved, removed or added within 4 weeks is a change; beyond is not', () => {
@@ -552,14 +555,14 @@ describe('change detection', () => {
     const now = t0 + 10 * MINUTE;
     const moved = base.map((e, i) => (i === 2 ? { ...e, start: e.start + HOUR } : e));
     const roomChanged = base.map((e, i) => (i === 3 ? { ...e, desc: e.desc.replace('S1', 'S9') } : e));
-    expect(sameOnSharedWindow(before, snap(moved, now), now)).toBe(false);
-    expect(sameOnSharedWindow(before, snap(roomChanged, now), now)).toBe(false);
-    expect(sameOnSharedWindow(before, snap(base.slice(1), now), now)).toBe(false);
+    expect(sameOnSharedWindow(before, snap(moved, now), now, TZ)).toBe(false);
+    expect(sameOnSharedWindow(before, snap(roomChanged, now), now, TZ)).toBe(false);
+    expect(sameOnSharedWindow(before, snap(base.slice(1), now), now, TZ)).toBe(false);
     expect(
-      sameOnSharedWindow(before, snap([...base, { start: t0 + 20 * DAY, desc: 'Matière : EN PLUS' }], now), now),
+      sameOnSharedWindow(before, snap([...base, { start: t0 + 21 * DAY, desc: 'Matière : EN PLUS' }], now), now, TZ),
     ).toBe(false);
     expect(
-      sameOnSharedWindow(before, snap([...base, { start: t0 + 30 * DAY, desc: 'Matière : LOIN' }], now), now),
+      sameOnSharedWindow(before, snap([...base, { start: t0 + 30 * DAY, desc: 'Matière : LOIN' }], now), now, TZ),
     ).toBe(true);
     expect(
       sameOnSharedWindow(
@@ -569,10 +572,25 @@ describe('change detection', () => {
           now,
         ),
         now,
+        TZ,
       ),
     ).toBe(true);
     // The same class twice in a slot is not the same as once (multisets).
-    expect(sameOnSharedWindow(before, snap([...base, base[2]!], now), now)).toBe(false);
+    expect(sameOnSharedWindow(before, snap([...base, base[2]!], now), now, TZ)).toBe(false);
+  });
+
+  test('weekend classes (planning mistakes, the university is closed) are never a change', () => {
+    const base = classes(t0);
+    const before = snap(base, t0);
+    const now = t0 + 10 * MINUTE;
+    const saturday = { start: t0 + 5 * DAY, desc: 'Matière : SAMEDI' };
+    const sunday = { start: t0 + 13 * DAY, desc: 'Matière : DIMANCHE' };
+    const after = snap([...base, saturday, sunday], now);
+    expect(after.events).toHaveLength(before.events.length);
+    expect(sameOnSharedWindow(before, after, now, TZ)).toBe(true);
+    // A snapshot saved before this rule, with a weekend class in it, doesn't report it as removed.
+    const legacy = { ...before, events: [...before.events, [t0 + 5 * DAY, t0 + 5 * DAY + HOUR, 'x'] as SnapEvent] };
+    expect(sameOnSharedWindow(legacy, snap(base, now), now, TZ)).toBe(true);
   });
 });
 
@@ -1106,7 +1124,8 @@ describe('detailed notifications', () => {
       },
     });
     const plain = await h.subscribe(hash);
-    const extra = [1, 2, 3, 4, 5, 6].map((d) => ({
+    // Weekdays only (weekend classes are never notified).
+    const extra = [1, 2, 3, 4, 7, 8].map((d) => ({
       start: MON_10H + d * DAY + 4 * HOUR,
       desc: `Matière : EXTRA ${d}`,
     }));

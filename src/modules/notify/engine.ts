@@ -211,7 +211,7 @@ export class NotifyEngine {
     if (!ref || !refInfo) return null;
     try {
       const base = JSON.parse(this.dec(sub.base_enc, sub.id, 'base')) as Base;
-      const changes = diffDetails(base, ref, refInfo, now);
+      const changes = diffDetails(base, ref, refInfo, now, this.o.timeZone);
       if (!changes) return null;
       return describeChanges(changes, base.info, refInfo, JSON.parse(sub.details_json) as DetailTexts, this.o.timeZone);
     } catch {
@@ -270,7 +270,10 @@ export class NotifyEngine {
   private matchesFeed(feed: Feed, snap: Snapshot, now: number) {
     const ref = parseSnapshot(feed.snapshot_json);
     const pending = parseSnapshot(feed.pending_json);
-    return (!!ref && sameOnSharedWindow(ref, snap, now)) || (!!pending && sameOnSharedWindow(pending, snap, now));
+    return (
+      (!!ref && sameOnSharedWindow(ref, snap, now, this.o.timeZone)) ||
+      (!!pending && sameOnSharedWindow(pending, snap, now, this.o.timeZone))
+    );
   }
 
   /**
@@ -417,7 +420,7 @@ export class NotifyEngine {
         .all(tokenSha)) {
         this.deleteSub(old.id);
       }
-      const feedId = this.findOrCreateFeed(nameDigest(cal.name!), toSnapshot(cal.events, now), now);
+      const feedId = this.findOrCreateFeed(nameDigest(cal.name!), toSnapshot(cal.events, now, this.o.timeZone), now);
       this.db
         .query(
           `INSERT INTO notify_subscriptions (id, secret_sha256, feed_id, hash_enc, valid_until, hash_checked_at, platform,
@@ -551,7 +554,7 @@ export class NotifyEngine {
     const sub = this.getSub(subId)!;
     const feed = this.getFeed(sub.feed_id)!;
     const nameSha = nameDigest(cal.name!);
-    const snap = toSnapshot(cal.events, now);
+    const snap = toSnapshot(cal.events, now, this.o.timeZone);
     const fits = feed.state === 'ok' && feed.name_sha256 === nameSha && this.matchesFeed(feed, snap, now);
     const target = fits ? feed.id : this.findOrCreateFeed(nameSha, snap, now, feed.id);
     this.db
@@ -692,14 +695,14 @@ export class NotifyEngine {
     this.db
       .query('UPDATE notify_subscriptions SET valid_until = ?, hash_failures = 0, hash_checked_at = ? WHERE id = ?')
       .run(cal.validUntil, now, subId);
-    const snap = toSnapshot(cal.events, now);
+    const snap = toSnapshot(cal.events, now, this.o.timeZone);
     const ref = parseSnapshot(feed.snapshot_json);
     const pending = parseSnapshot(feed.pending_json);
     let reference = feed.snapshot_json;
     let next: string | null = null;
-    if (!ref || sameOnSharedWindow(ref, snap, now)) {
+    if (!ref || sameOnSharedWindow(ref, snap, now, this.o.timeZone)) {
       reference = JSON.stringify(snap); // keeps the shared window as wide as possible
-    } else if (pending && sameOnSharedWindow(pending, snap, now)) {
+    } else if (pending && sameOnSharedWindow(pending, snap, now, this.o.timeZone)) {
       reference = JSON.stringify(snap);
       this.markChange(feed);
     } else {
@@ -755,7 +758,7 @@ export class NotifyEngine {
         this.db
           .query('UPDATE notify_subscriptions SET valid_until = ?, hash_failures = 0 WHERE id = ?')
           .run(cal.validUntil, subId);
-        const snap = toSnapshot(cal.events, now);
+        const snap = toSnapshot(cal.events, now, this.o.timeZone);
         const nameSha = cal.name ? nameDigest(cal.name) : '';
         if (nameSha === feed.name_sha256 && this.matchesFeed(feed, snap, now)) {
           this.db
